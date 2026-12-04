@@ -6010,6 +6010,104 @@ func _ready() -> void:
 		head_mi.mesh is SphereMesh
 	)
 
+	# --- MatchSimulation + typed event log (Arch §3 / §10, SRS SIM-006) ---
+	var sim := match_node.simulation
+	if sim == null or not (sim is MatchSimulation):
+		push_error("Smoke sim: MatchController must own a MatchSimulation")
+		get_tree().quit(1)
+		return
+	if sim.get_parent() != match_node:
+		push_error("Smoke sim: MatchSimulation must be a match-scoped child (not autoload)")
+		get_tree().quit(1)
+		return
+	# TEC-010: match systems must not be global autoloads.
+	if match_node.get_tree().root.get_node_or_null("MatchSimulation") != null:
+		push_error("Smoke sim: MatchSimulation must not be a root autoload")
+		get_tree().quit(1)
+		return
+	if ProjectSettings.has_setting("autoload/MatchSimulation"):
+		push_error("Smoke sim: MatchSimulation must not be registered as an autoload")
+		get_tree().quit(1)
+		return
+	# Property forwards: clock / state / score live on simulation.
+	match_node.clock_remaining = 77.5
+	if absf(sim.clock_remaining - 77.5) > 0.01:
+		push_error("Smoke sim: clock_remaining must forward to MatchSimulation")
+		get_tree().quit(1)
+		return
+	match_node.match_state = MatchController.MatchState.LIVE
+	if sim.match_state != MatchSimulation.MatchState.LIVE:
+		push_error("Smoke sim: match_state must forward to MatchSimulation")
+		get_tree().quit(1)
+		return
+	var clock_pre := match_node.clock_remaining
+	await get_tree().create_timer(0.25).timeout
+	if match_node.clock_remaining >= clock_pre:
+		push_error("Smoke sim: MatchSimulation.tick_clock did not advance while LIVE")
+		get_tree().quit(1)
+		return
+	var log := sim.events
+	if log == null or not (log is MatchEventSystem):
+		push_error("Smoke events: MatchSimulation must own MatchEventSystem")
+		get_tree().quit(1)
+		return
+	# Ensure required event kinds are present (wired during this smoke run).
+	var need_types: Array = [
+		MatchEventSystem.Type.SHOT_TAKEN,
+		MatchEventSystem.Type.PASS_COMPLETED,
+		MatchEventSystem.Type.BALL_POSSESSION_CHANGED,
+		MatchEventSystem.Type.GOAL_SCORED,
+		MatchEventSystem.Type.FOUL_DETECTED,
+	]
+	for t in need_types:
+		if log.events_of_type(t).is_empty():
+			push_error(
+				"Smoke events: missing typed event %s (count=%d)"
+				% [log.type_name(t), log.count()]
+			)
+			get_tree().quit(1)
+			return
+	# Schema: Arch §10.2 fields on a recorded event.
+	var sample: Dictionary = log.all_events()[0]
+	for key in [
+		"event_id", "match_id", "sim_time_s", "clock_remaining_s",
+		"type", "type_name", "team_id", "player_id", "position", "outcome"
+	]:
+		if not sample.has(key):
+			push_error("Smoke events: event missing field %s" % key)
+			get_tree().quit(1)
+			return
+	# Direct API: sub + save helpers append without changing feel paths.
+	var sim_of: Player = match_node._first_outfield(match_node._home_players)
+	var sim_gk: Player = null
+	for p in match_node._home_players:
+		if p.is_goalkeeper:
+			sim_gk = p
+			break
+	if sim_of and sim_gk:
+		sim.record_save(sim_gk, true, sim_gk.global_position)
+		sim.record_substitution(sim_of, sim_gk)
+	if log.events_of_type(MatchEventSystem.Type.SHOT_SAVED).is_empty():
+		push_error("Smoke events: SHOT_SAVED helper failed")
+		get_tree().quit(1)
+		return
+	if log.events_of_type(MatchEventSystem.Type.PLAYER_SUBSTITUTED).is_empty():
+		push_error("Smoke events: PLAYER_SUBSTITUTED helper failed")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke MatchSimulation+events OK id=",
+		sim.match_id,
+		" events=",
+		log.count(),
+		" shots=",
+		log.events_of_type(MatchEventSystem.Type.SHOT_TAKEN).size(),
+		" passes=",
+		log.events_of_type(MatchEventSystem.Type.PASS_COMPLETED).size(),
+		" goals=",
+		log.events_of_type(MatchEventSystem.Type.GOAL_SCORED).size()
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

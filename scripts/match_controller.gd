@@ -1,12 +1,14 @@
 extends Node3D
 class_name MatchController
 
-## Routes input, possession, team switch, scoring, clock, kickoff, AI, Phase 2–5
+## Routes input, possession, team switch, scoring, kickoff, AI, Phase 2–5
 ## rules/tactics/presentation, Phase D contact / 7 m / exclusion, Phase E shapes,
 ## Phase G sim depth (7-man roster, stamina, dead-ball substitutions),
 ## Wave 7 closure: GK sub, remap/help, career/training lite, audio, hotseat.
+## Lifecycle/clock/events: match-scoped MatchSimulation (Arch §3 / §10) — not an autoload.
 
 enum AimMode { FACE, MOUSE_COURT }
+## Mirrors MatchSimulation.MatchState for smoke / callers (same ordinal values).
 enum MatchState { PRE_KICKOFF, LIVE, GOAL_PAUSE, PERIOD_BREAK, MATCH_OVER, RULE_RESTART }
 
 const SHOOT_IMPULSE := 16.0 ## Fallback / legacy tap strength (charge system preferred).
@@ -48,11 +50,39 @@ const LOOP_PROGRESS_EPS_M := 0.85
 var aim_mode: AimMode = AimMode.FACE
 var controlled_player: Player = null
 var controlled_team_id: int = 0
-var score_home: int = 0
-var score_away: int = 0
-var current_period: int = 1
-var clock_remaining: float = 120.0
-var match_state: MatchState = MatchState.PRE_KICKOFF
+## Match-scoped simulation coordinator (lifecycle, clock, typed event log).
+var simulation: MatchSimulation
+## Forwarded to MatchSimulation so existing callers / smoke keep working.
+var score_home: int:
+	get:
+		return simulation.score_home if simulation else 0
+	set(value):
+		if simulation:
+			simulation.score_home = value
+var score_away: int:
+	get:
+		return simulation.score_away if simulation else 0
+	set(value):
+		if simulation:
+			simulation.score_away = value
+var current_period: int:
+	get:
+		return simulation.current_period if simulation else 1
+	set(value):
+		if simulation:
+			simulation.current_period = value
+var clock_remaining: float:
+	get:
+		return simulation.clock_remaining if simulation else 0.0
+	set(value):
+		if simulation:
+			simulation.clock_remaining = value
+var match_state: MatchState:
+	get:
+		return simulation.match_state as MatchState if simulation else MatchState.PRE_KICKOFF
+	set(value):
+		if simulation:
+			simulation.set_match_state(value as MatchSimulation.MatchState)
 var _home_players: Array[Player] = []
 var _away_players: Array[Player] = []
 ## Last team that possessed the ball — camera stays behind them while the ball is free.
@@ -114,14 +144,23 @@ var away_controlled_player: Player = null
 @onready var hud: CanvasLayer = get_node(hud_path)
 
 
+func _init() -> void:
+	# Create before property access; added to the tree in _ready (not an autoload).
+	simulation = MatchSimulation.new()
+
+
 func _ready() -> void:
 	MetaMode.load_career()
 	InputSettings.load_remaps()
-	clock_remaining = period_length_seconds
+	if simulation.get_parent() == null:
+		simulation.name = "MatchSimulation"
+		add_child(simulation)
+	simulation.configure(period_length_seconds, periods_total)
 	_spawn_roster()
 	_collect_players()
 	_wire_goals()
 	_wire_rules()
+	_wire_save_events()
 	_configure_ai()
 	_setup_block_trace()
 	_setup_match_audio()
@@ -130,8 +169,8 @@ func _ready() -> void:
 	_sync_team_shapes()
 	_update_meta_hud()
 	print(
-		"MyHandball ready. Period=%ds x%d. Roster 7+3 (2 OF + GK bench). Esc help/remap. Mode=%s."
-		% [int(period_length_seconds), periods_total, MetaMode.mode_label()]
+		"MyHandball ready. Period=%ds x%d. Roster 7+3 (2 OF + GK bench). Esc help/remap. Mode=%s. Sim=%s."
+		% [int(period_length_seconds), periods_total, MetaMode.mode_label(), simulation.match_id]
 	)
 	var user_args := OS.get_cmdline_user_args()
 	if "--smoke" in user_args:
@@ -321,6 +360,19 @@ func _wire_rules() -> void:
 			p.block_attempted.connect(_on_block_attempted)
 
 
+## Arch §10 / SIM-006: GK save outcomes feed the typed event log.
+func _wire_save_events() -> void:
+	for p in _all_players():
+		if p.is_goalkeeper and not p.save_resolved.is_connected(_on_save_resolved):
+			p.save_resolved.connect(_on_save_resolved.bind(p))
+
+
+func _on_save_resolved(caught: bool, gk: Player) -> void:
+	if simulation == null or gk == null:
+		return
+	simulation.record_save(gk, caught, gk.global_position)
+
+
 func _setup_block_trace() -> void:
 	_block_trace = BlockTrace.new()
 	_block_trace.name = "BlockTrace"
@@ -486,7 +538,8 @@ func _physics_process(delta: float) -> void:
 	_update_sub_hud()
 	if match_state != MatchState.LIVE:
 		return
-	clock_remaining = maxf(0.0, clock_remaining - delta)
+	# Clock ownership lives on MatchSimulation (Arch §3).
+	var period_done := simulation.tick_clock(delta)
 	if hud and hud.has_method("set_clock"):
 		hud.set_clock(clock_remaining)
 	_tick_exclusions(delta)
@@ -504,7 +557,7 @@ func _physics_process(delta: float) -> void:
 		_clear_seven_m_ready()
 		_clear_wall_cue()
 		return
-	if clock_remaining <= 0.0:
+	if period_done:
 		_on_period_expired()
 
 
@@ -911,6 +964,8 @@ func _try_substitution() -> void:
 			hud.flash_rule("GK subs only with reserve GK", "sub")
 		return
 	_swap_players_for_sub(outgoing, incoming)
+	if simulation:
+		simulation.record_substitution(outgoing, incoming)
 	if hud and hud.has_method("flash_rule"):
 		var role_txt := (
 			"GK" if incoming.is_goalkeeper
@@ -1544,6 +1599,8 @@ func _on_ball_picked_up(player: Player) -> void:
 	rules.on_pickup(player)
 	_sync_carrier_pivot(player)
 	_attack_team_id = player.team_id
+	if simulation and player != null:
+		simulation.record_possession(player, true)
 	# Team control: while Home has the ball, always ride the carrier
 	# (pickup, catch, GK gather, restart give). Never force Away control.
 	if player != null and player.team_id == 0 and not player.on_bench and not player.excluded:
@@ -1562,6 +1619,19 @@ func _on_ball_released(player: Player) -> void:
 	var is_pass := bool(ball.last_shot_meta.get("pass", false))
 	if not is_pass:
 		rules.on_shot_attempt(player)
+	# Typed event log: pass vs shot from release meta (covers human + AI paths).
+	if simulation and player != null and ball != null:
+		var pos := ball.global_position
+		var meta: Dictionary = ball.last_shot_meta.duplicate(true)
+		if is_pass:
+			var target: Player = null
+			var raw_target: Variant = meta.get("pass_target", null)
+			if raw_target is Player and is_instance_valid(raw_target):
+				target = raw_target as Player
+			simulation.record_pass(player, target, pos, meta)
+		else:
+			simulation.record_shot(player, pos, meta)
+		simulation.record_possession(player, false)
 	_update_rules_hud()
 
 
@@ -1594,6 +1664,11 @@ func _on_rule_violation(code: String, message: String, awarding_team_id: int, sp
 	if match_state != MatchState.LIVE:
 		return
 	print("RULE [%s]: %s → team %d @ %s" % [code, message, awarding_team_id, str(spot)])
+	if simulation:
+		var fouler: Player = null
+		if rules.last_fouler != null and is_instance_valid(rules.last_fouler):
+			fouler = rules.last_fouler
+		simulation.record_foul(code, message, awarding_team_id, spot, fouler)
 	if _match_audio:
 		_match_audio.play_whistle()
 	if hud and hud.has_method("flash_rule"):
@@ -2273,10 +2348,9 @@ func _on_goal_scored(scoring_team_id: int, goal_owner_team_id: int) -> void:
 	rules.begin_lockout()
 	_clear_wall_cue()
 	_set_players_frozen(true)
-	if scoring_team_id == 0:
-		score_home += 1
-	else:
-		score_away += 1
+	simulation.add_goal(scoring_team_id)
+	var goal_pos := ball.global_position if ball else Vector3.ZERO
+	simulation.record_goal(scoring_team_id, goal_pos)
 	print("GOAL! Home %d — Away %d (kickoff → team %d)" % [score_home, score_away, goal_owner_team_id])
 	if hud and hud.has_method("set_score"):
 		hud.set_score(score_home, score_away)
@@ -2308,6 +2382,7 @@ func _on_period_expired() -> void:
 	print("Period %d ended. Score Home %d — Away %d" % [current_period, score_home, score_away])
 	if current_period >= periods_total:
 		match_state = MatchState.MATCH_OVER
+		simulation.record_match_finished()
 		MetaMode.record_match_result(score_home, score_away)
 		_update_meta_hud()
 		if hud and hud.has_method("flash_match_over"):
@@ -2321,8 +2396,7 @@ func _on_period_expired() -> void:
 	if hud and hud.has_method("flash_period_end"):
 		hud.flash_period_end(current_period)
 	await get_tree().create_timer(PERIOD_BREAK_DELAY).timeout
-	current_period += 1
-	clock_remaining = period_length_seconds
+	simulation.advance_period()
 	# Alternate kickoff each period: home starts P1, away starts P2, …
 	var kick_team := 0 if (current_period % 2) == 1 else 1
 	await _run_kickoff(kick_team, "Period %d kickoff" % current_period)
@@ -2334,6 +2408,12 @@ func _run_kickoff(kickoff_team_id: int, reason: String = "Kickoff") -> void:
 	_clear_wall_cue()
 	_set_players_frozen(true)
 	_reset_players_and_ball()
+	# First live kickoff of the match → MATCH_STARTED (Arch §10).
+	if (
+		simulation
+		and simulation.events.events_of_type(MatchEventSystem.Type.MATCH_STARTED).is_empty()
+	):
+		simulation.record_match_started(kickoff_team_id)
 	# Phase 4: compact kickoff shape (wings + backcourt) instead of spawn freeze.
 	_place_kickoff_shape(kickoff_team_id)
 	var roster := _on_court_players(kickoff_team_id)
