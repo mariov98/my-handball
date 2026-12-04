@@ -73,7 +73,7 @@ If Godot asks to upgrade the project on a newer 4.x, accept and re-run.
 - **Face** — shot / pass aim follows where the capsule is facing (default).
 - **Mouse** — aim toward the mouse cursor projected onto the court plane (lob lifts the shot aim point).
 
-**Pass vs shoot:** Hold **LMB/E/RT** to charge a shot (HUD shows `SHOOT · FLAT/LOB`). Tap **RMB/G/RB** for an instant **PASS** — it cancels any charge and never fires the shot. Esc/F1 help leads with **PASS** bindings; the HUD strip and possession hint also say `PASS · …`. Pass types share that pass button: **flat** alone, **bounce** with **B** / D-pad Left, **lob** with **F** / LT (same lob key as lob-shot while charging). Passes use a light lead in your aim cone (not a heavy magnet).
+**Pass vs shoot:** Hold **LMB/E/RT** to charge a shot (HUD shows `SHOOT · FLAT/LOB`). Tap **RMB/G/RB** for an instant **PASS** — it cancels any charge and never fires the shot. Esc/F1 help leads with **PASS** bindings; the HUD strip and possession hint also say `PASS · …`. Pass types share that pass button: **flat** alone, **bounce** with **B** / D-pad Left, **lob** with **F** / LT (same lob key as lob-shot while charging). Passes use **teammate soft-lock** + lead in a wide aim cone (bounce/lob still usable). Charged shots get **goal-mouth assist** (stronger with shoot-cam crosshair) so aim is forgiving without removing skill.
 
 **Jump-shot craft (Phase F):** With the ball, approach and press **Space** / A → brief **plant** → jump. Keep holding shoot to aim in the air (shoot-cam + crosshair stay up). Release inside the timed **window** near apex for sweet timing; a brief slow-mo kicks in on release (toggle with **4**, same as wing spectacle). HUD shows plant / rise / window / early·sweet·late.
 

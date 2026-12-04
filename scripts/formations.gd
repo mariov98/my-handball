@@ -14,24 +14,26 @@ enum AttackShape { WIDE, CRASH }
 enum DefenseShape { FLAT, ONE_UP, THREE_TWO_ONE, INDIVIDUAL }
 
 const FREE_THROW_LINE_M := 9.0 ## Distance from goal end for 9 m-style wall / free throws.
-const ATTACK_ARC_M := 9.2 ## Wings sit near the free-throw arc.
-const BACKCOURT_DEPTH_M := 12.5 ## Backcourt depth from opponent goal.
-const HALFBACK_DEPTH_M := 11.0 ## LB/RB depth (slightly ahead of CB).
-const PIVOT_DEPTH_M := 7.2 ## Line player just outside 6 m.
-const DEFENSE_LINE_M := 7.6 ## Flat defenders stand outside own 6 m.
-const ONE_UP_DEPTH_M := 9.4 ## OneUp CB steps toward ~9 m on the ball.
-const THREE_FRONT_DEPTH_M := 11.2 ## 3-2-1 front (CB) depth from own goal.
-const THREE_MID_DEPTH_M := 9.2 ## 3-2-1 mid (LB/RB) depth.
-const THREE_BACK_DEPTH_M := 7.5 ## 3-2-1 back wall (wings + pivot).
+const ATTACK_ARC_M := 9.4 ## Wings sit near the free-throw arc.
+const BACKCOURT_DEPTH_M := 12.8 ## Backcourt depth from opponent goal.
+const HALFBACK_DEPTH_M := 11.4 ## LB/RB depth (slightly ahead of CB).
+const PIVOT_DEPTH_M := 7.4 ## Line player just outside 6 m.
+const DEFENSE_LINE_M := 7.8 ## Flat defenders stand outside own 6 m.
+const ONE_UP_DEPTH_M := 9.6 ## OneUp CB steps toward ~9 m on the ball.
+const THREE_FRONT_DEPTH_M := 11.4 ## 3-2-1 front (CB) depth from own goal.
+const THREE_MID_DEPTH_M := 9.4 ## 3-2-1 mid (LB/RB) depth.
+const THREE_BACK_DEPTH_M := 7.6 ## 3-2-1 back wall (wings + pivot).
 const WALL_GAP_M := 3.2 ## Min distance defenders keep from free-throw taker (~3 m / R3.1).
 const RESTART_GAP_M := 3.0 ## Opponents held back on throw-in / goal-throw (Wave 4).
-## Wave 5 occupation: keep attack width / defense lanes from collapsing into piles.
-const MIN_TEAMMATE_SEP_M := 2.35
-const CLEAR_OUT_SEP_M := 2.8
-const MARK_PRESSURE_M := 1.45 ## Stand this far ball-side of the mark toward own goal.
-const HELP_COVER_BLEND := 0.42 ## How hard weak-side help shades to cutter/pivot.
-const BALL_SIDE_SLIDE_NEAR := 0.32 ## Ball-side lane slide (nearby roles).
-const BALL_SIDE_SLIDE_FAR := 0.08 ## Weak-side holds width — no stack on ball.
+## Occupation: keep attack width / defense lanes from stacking (playtest spacing).
+const MIN_TEAMMATE_SEP_M := 3.05
+const CLEAR_OUT_SEP_M := 3.5
+const MARK_PRESSURE_M := 2.05 ## Stand this far ball-side of the mark toward own goal.
+const HELP_COVER_BLEND := 0.38 ## How hard weak-side help shades to cutter/pivot.
+const BALL_SIDE_SLIDE_NEAR := 0.28 ## Ball-side lane slide (nearby roles).
+const BALL_SIDE_SLIDE_FAR := 0.06 ## Weak-side holds width — no stack on ball.
+## Soft anti-clump vs opponents (attack/defense shouldn't nest).
+const MIN_OPPONENT_SEP_M := 1.55
 ## Wave 6: Kempa / 9 m shoot heuristics.
 const KEMPA_GOAL_DEPTH_M := 9.0 ## Max distance from opponent goal for Kempa redirect.
 const NINE_METER_SHOT_MIN_M := 8.2
@@ -253,39 +255,39 @@ static func attack_slot(player: Player, ball_pos: Vector3) -> Vector3:
 	else:
 		deep_ball = progress > 0.55 and absf(ball_pos.z - goal_z) < 14.0
 
-	# Wave 5: stronger width — wings hug sideline; backs stay in shooting belt lanes.
-	var wing_x := 8.0 if shape == AttackShape.CRASH else 7.6
+	# Wider occupation — wings hug sideline; backs stay in shooting belt lanes.
+	var wing_x := 8.3 if shape == AttackShape.CRASH else 8.0
 	var slot := Vector3.ZERO
 	match role:
 		Role.LEFT_WING:
-			slot = Vector3(-wing_x + ball_x * 0.05, 0.0, goal_z - attack_sign * ATTACK_ARC_M)
-			slot.x = clampf(slot.x, -8.7, -5.0)
+			slot = Vector3(-wing_x + ball_x * 0.04, 0.0, goal_z - attack_sign * ATTACK_ARC_M)
+			slot.x = clampf(slot.x, -8.9, -5.4)
 		Role.RIGHT_WING:
-			slot = Vector3(wing_x + ball_x * 0.05, 0.0, goal_z - attack_sign * ATTACK_ARC_M)
-			slot.x = clampf(slot.x, 5.0, 8.7)
+			slot = Vector3(wing_x + ball_x * 0.04, 0.0, goal_z - attack_sign * ATTACK_ARC_M)
+			slot.x = clampf(slot.x, 5.4, 8.9)
 		Role.LEFT_BACK:
 			var lb_depth := PIVOT_DEPTH_M + 2.4 if (shape == AttackShape.CRASH and deep_ball) else HALFBACK_DEPTH_M
-			slot = Vector3(-4.6 + ball_x * 0.1, 0.0, goal_z - attack_sign * lb_depth)
-			slot.x = clampf(slot.x, -7.0, -2.4)
+			slot = Vector3(-5.1 + ball_x * 0.08, 0.0, goal_z - attack_sign * lb_depth)
+			slot.x = clampf(slot.x, -7.4, -2.8)
 		Role.RIGHT_BACK:
 			var rb_depth := PIVOT_DEPTH_M + 2.4 if (shape == AttackShape.CRASH and deep_ball) else HALFBACK_DEPTH_M
-			slot = Vector3(4.6 + ball_x * 0.1, 0.0, goal_z - attack_sign * rb_depth)
-			slot.x = clampf(slot.x, 2.4, 7.0)
+			slot = Vector3(5.1 + ball_x * 0.08, 0.0, goal_z - attack_sign * rb_depth)
+			slot.x = clampf(slot.x, 2.8, 7.4)
 		Role.CENTER_BACK:
 			if shape == AttackShape.CRASH and deep_ball:
 				# Crash: CB can float behind the line as a shooting option.
-				slot = Vector3(ball_x * 0.18, 0.0, goal_z - attack_sign * (PIVOT_DEPTH_M + 3.5))
-				slot.x = clampf(slot.x, -2.2, 2.2)
+				slot = Vector3(ball_x * 0.16, 0.0, goal_z - attack_sign * (PIVOT_DEPTH_M + 3.8))
+				slot.x = clampf(slot.x, -2.0, 2.0)
 			else:
-				slot = Vector3(ball_x * 0.2, 0.0, goal_z - attack_sign * BACKCOURT_DEPTH_M)
-				slot.x = clampf(slot.x, -2.4, 2.4)
+				slot = Vector3(ball_x * 0.18, 0.0, goal_z - attack_sign * BACKCOURT_DEPTH_M)
+				slot.x = clampf(slot.x, -2.2, 2.2)
 		Role.PIVOT:
 			# True line player — Crash holds the crease earlier; ball-side seal bias.
 			var piv_depth := PIVOT_DEPTH_M
 			if shape == AttackShape.WIDE and not deep_ball:
-				piv_depth = PIVOT_DEPTH_M + 1.6
-			slot = Vector3(ball_x * 0.55, 0.0, goal_z - attack_sign * piv_depth)
-			slot.x = clampf(slot.x, -2.8, 2.8)
+				piv_depth = PIVOT_DEPTH_M + 1.8
+			slot = Vector3(ball_x * 0.48, 0.0, goal_z - attack_sign * piv_depth)
+			slot.x = clampf(slot.x, -2.5, 2.5)
 		_:
 			slot = player.start_position
 
@@ -376,17 +378,17 @@ static func defense_slot(player: Player, ball_pos: Vector3, carrier: Player = nu
 static func _defense_home_lane_x(role: Role) -> float:
 	match role:
 		Role.LEFT_WING:
-			return -6.2
+			return -6.6
 		Role.LEFT_BACK:
-			return -3.7
+			return -4.1
 		Role.CENTER_BACK:
 			return 0.0
 		Role.PIVOT:
 			return 0.0
 		Role.RIGHT_BACK:
-			return 3.7
+			return 4.1
 		Role.RIGHT_WING:
-			return 6.2
+			return 6.6
 		_:
 			return 0.0
 
@@ -771,8 +773,8 @@ static func apply_teammate_spacing(
 	if player == null:
 		return slot
 	var out := Vector3(slot.x, 0.0, slot.z)
-	# Two passes so multi-body stacks still clear the minimum gap.
-	for _pass in range(2):
+	# Three passes so multi-body stacks still clear the wider gap.
+	for _pass in range(3):
 		for item in teammates:
 			if not (item is Player):
 				continue
@@ -801,6 +803,42 @@ static func apply_teammate_spacing(
 				d = 0.05
 			var need := min_sep - d
 			out += delta.normalized() * need
+	return _legalize_outfield(out, player.team_id)
+
+
+## Soft push away from nearby opponents so attack/defense don't nest on top of each other.
+static func apply_opponent_spacing(
+	slot: Vector3,
+	player: Player,
+	opponents: Array,
+	min_sep: float = MIN_OPPONENT_SEP_M
+) -> Vector3:
+	if player == null:
+		return slot
+	var out := Vector3(slot.x, 0.0, slot.z)
+	for item in opponents:
+		if not (item is Player):
+			continue
+		var opp := item as Player
+		if opp == null or opp.is_goalkeeper or opp.excluded or opp.on_bench:
+			continue
+		var opp_xz := Vector3(opp.global_position.x, 0.0, opp.global_position.z)
+		var delta := out - opp_xz
+		var d := delta.length()
+		if d >= min_sep:
+			continue
+		if d < 0.05:
+			# Prefer role-typical width / depth rather than random jitter.
+			var role := role_for(player)
+			if is_wing(role) or is_backcourt(role):
+				var lane := _defense_home_lane_x(role)
+				delta = Vector3(signf(lane) if absf(lane) > 0.01 else signf(out.x), 0.0, 0.0)
+				if absf(delta.x) < 0.01:
+					delta.x = 1.0 if (role == Role.RIGHT_WING or role == Role.RIGHT_BACK) else -1.0
+			else:
+				delta = Vector3(0.0, 0.0, -1.0 if player.team_id == 0 else 1.0)
+			d = 0.05
+		out += delta.normalized() * (min_sep - d) * 0.85
 	return _legalize_outfield(out, player.team_id)
 
 
@@ -852,6 +890,7 @@ static func support_attack_slot(
 			break
 
 	slot = apply_teammate_spacing(slot, player, teammates)
+	slot = apply_opponent_spacing(slot, player, opponents)
 	# Wave 6: bias slot for man vs zone attack styles.
 	slot = apply_attack_style_bias(slot, player, ball_pos, carrier, teammates, opponents)
 	return _legalize_outfield(slot, player.team_id)

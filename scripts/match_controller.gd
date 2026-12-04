@@ -79,6 +79,8 @@ var _shoot_goal_aim: Vector3 = Vector3.ZERO
 var _shoot_goal_aim_active: bool = false
 ## Accumulated mouse motion while charging (applied in physics; does not affect shoot release).
 var _shoot_aim_mouse_delta: Vector2 = Vector2.ZERO
+## Pass soft-lock: stick to last good teammate while they stay roughly in the aim cone.
+var _pass_soft_lock: Player = null
 var _block_trace: BlockTrace
 ## Wave 4: live 7 m ready window (taker must shoot before limit).
 var _seven_m_live: bool = false
@@ -1050,6 +1052,16 @@ func _try_shoot_charged(held_s: float) -> void:
 	# Goal-plane aim (stick/mouse while charging) already encodes wing seed; don't re-warp.
 	if wing and not _shoot_goal_aim_active:
 		aim = ThrowMotion.wing_aim_assist(controlled_player, aim)
+	var from := controlled_player.global_position + Vector3(0, 1.2, 0)
+	# Soft goal-mouth assist — stronger with charge / shoot-cam crosshair (playtest: less sideways/over).
+	if not lob:
+		aim = ShotCraft.goal_mouth_assist(
+			from,
+			aim,
+			controlled_player.team_id,
+			charge,
+			_shoot_goal_aim_active
+		)
 	var jump_q := ShotCraft.jump_shot_quality(controlled_player)
 	var impulse := ShotCraft.impulse_for_charge(charge, lob)
 	var timed := ShotCraft.apply_jump_timing(aim, impulse, jump_q)
@@ -1061,14 +1073,24 @@ func _try_shoot_charged(held_s: float) -> void:
 	# Phase G: low stamina softens accuracy (lateral scatter) and impulse slightly.
 	var acc := controlled_player.stamina_accuracy_mul()
 	if acc < 0.98:
-		var scatter := (1.0 - acc) * 0.22
-		aim += Vector3(randf_range(-scatter, scatter), randf_range(-scatter * 0.35, scatter * 0.2), randf_range(-scatter * 0.4, scatter * 0.4))
+		var scatter := (1.0 - acc) * 0.12
+		aim += Vector3(
+			randf_range(-scatter, scatter),
+			randf_range(-scatter * 0.18, scatter * 0.12),
+			randf_range(-scatter * 0.35, scatter * 0.35)
+		)
 		aim = aim.normalized()
 		impulse *= lerpf(0.88, 1.0, acc)
-	var up := ShotCraft.up_bias(lob)
-	# Jump shots naturally loft a touch more.
-	if jump_q >= 0:
-		up += 0.08 if jump_q == 1 else 0.04
+	# Re-pull mildly after scatter so charged / crosshair shots stay skillful-but-fair.
+	if not lob and charge >= 0.35:
+		aim = ShotCraft.goal_mouth_assist(
+			from,
+			aim,
+			controlled_player.team_id,
+			charge * 0.55,
+			_shoot_goal_aim_active
+		)
+	var up := ShotCraft.release_up_bias(lob, _shoot_goal_aim_active, jump_q)
 	var meta := {
 		"charge": charge,
 		"lob": lob,
@@ -1079,8 +1101,8 @@ func _try_shoot_charged(held_s: float) -> void:
 		"jump_phase": controlled_player.jump_shot_phase,
 		"stamina": controlled_player.stamina_01(),
 		"wing_shot": wing,
+		"goal_assist": not lob,
 	}
-	var from := controlled_player.global_position + Vector3(0, 1.2, 0)
 	var was_jump_shot := bool(meta.get("jump_shot", false)) or jump_q >= 0
 	if controlled_player.try_shoot(aim, impulse, ball, up, meta):
 		_spawn_shot_trace(from, aim, lob, jump_q)
@@ -1127,8 +1149,10 @@ func _try_pass() -> void:
 		aim_hint.y = 0.0
 	var target := _best_pass_target(controlled_player, aim_hint)
 	if target:
+		_pass_soft_lock = target
 		controlled_player.try_pass_to(target, ball, -1.0, aim_hint, pass_type)
 		return
+	_pass_soft_lock = null
 	# No open mate in cone — soft toss along aim so the action never feels dead.
 	var toss := aim_hint.normalized()
 	var loft := PassCraft.LOFT_MIN + 0.04
@@ -1140,7 +1164,7 @@ func _try_pass() -> void:
 			toss.y = -0.35
 			loft = 0.0
 		_:
-			toss.y = 0.1
+			toss.y = 0.12
 	toss = toss.normalized()
 	controlled_player.try_shoot(
 		toss,
@@ -1158,7 +1182,21 @@ func _best_pass_target(passer: Player, aim_hint: Vector3 = Vector3.ZERO) -> Play
 	var aim := aim_hint
 	if aim.length_squared() < 0.01:
 		aim = passer.face_direction()
-	var best := PassCraft.best_in_cone(passer, roster, aim, passer.team_id)
+	# Soft-lock only sticks while still roughly in the wider cone.
+	var lock: Player = _pass_soft_lock
+	if lock != null:
+		if (
+			lock.team_id != passer.team_id
+			or lock.on_bench
+			or lock.excluded
+			or lock.match_frozen
+			or lock == passer
+		):
+			lock = null
+			_pass_soft_lock = null
+	var best := PassCraft.best_in_cone(passer, roster, aim, passer.team_id, lock)
+	if best != null:
+		_pass_soft_lock = best as Player
 	return best as Player
 
 
@@ -1183,9 +1221,9 @@ func _compute_aim(lob: bool = false) -> Vector3:
 			var dir: Vector3 = target - from
 			if dir.length_squared() > 0.01:
 				return dir.normalized()
-	# Face-direction fallback / default
+	# Face-direction fallback / default — keep flat shots under the bar.
 	var face := controlled_player.face_direction()
-	face.y = 0.42 if lob else 0.12
+	face.y = 0.36 if lob else 0.06
 	return face.normalized()
 
 
@@ -1398,7 +1436,17 @@ func _seed_shoot_goal_aim() -> Vector3:
 	if ThrowMotion.is_wing_finish_context(controlled_player):
 		aim = ThrowMotion.wing_aim_assist(controlled_player, aim)
 	var from := controlled_player.head_world_position()
+	# Soft mouth assist before projecting so the crosshair starts near a scorable spot.
+	if not lob:
+		aim = ShotCraft.goal_mouth_assist(from, aim, controlled_player.team_id, 0.55, true)
 	_shoot_goal_aim = aim_point_on_goal_plane(from, aim, controlled_player.team_id)
+	# Bias seed toward mid-mouth height so first-frame aim isn't already over the bar.
+	if not lob:
+		_shoot_goal_aim.y = clampf(
+			lerpf(_shoot_goal_aim.y, ShotCraft.MOUTH_Y_CENTER, 0.55),
+			0.18,
+			ShotCraft.MOUTH_Y_MAX
+		)
 	_shoot_goal_aim_active = true
 	_shoot_aim_mouse_delta = Vector2.ZERO
 	return _shoot_goal_aim
@@ -1408,7 +1456,8 @@ func _clamp_shoot_goal_aim(team_id: int) -> void:
 	var goal_z := Court.HALF_LENGTH - 0.5 if team_id == 0 else -(Court.HALF_LENGTH - 0.5)
 	var half_w := Court.GOAL_WIDTH * 0.5
 	_shoot_goal_aim.x = clampf(_shoot_goal_aim.x, -half_w, half_w)
-	_shoot_goal_aim.y = clampf(_shoot_goal_aim.y, 0.08, Court.GOAL_HEIGHT - 0.05)
+	# Leave a hair under the crossbar so loft / scatter rarely sail out.
+	_shoot_goal_aim.y = clampf(_shoot_goal_aim.y, 0.08, Court.GOAL_HEIGHT - 0.12)
 	_shoot_goal_aim.z = goal_z
 
 

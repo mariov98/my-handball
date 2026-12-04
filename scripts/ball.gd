@@ -258,8 +258,8 @@ func release_and_shoot(
 	var pass_type := int(shot_meta.get("pass_type", PassCraft.PassType.FLAT))
 	_bounce_armed = is_pass and pass_type == PassCraft.PassType.BOUNCE
 	_bounce_done = false
-	# Passes clear the passer quickly but stay catchable for teammates sooner.
-	var ignore_ms := 100 if is_pass else 200
+	# Passes clear the passer; keep ignore long enough that sticky/Area can't re-grab.
+	var ignore_ms := 220 if is_pass else 200
 	_ignore_carrier_until = Time.get_ticks_msec() + ignore_ms
 	last_shot_meta = shot_meta.duplicate()
 	last_shot_meta["time_msec"] = Time.get_ticks_msec()
