@@ -12,34 +12,37 @@ const LOB_IMPULSE_MIN := 7.5
 const LOB_IMPULSE_MAX := 11.5
 const BOUNCE_IMPULSE_MIN := 9.0
 const BOUNCE_IMPULSE_MAX := 14.0
-## Cosine of half-cone — ~55° each side so face/mouse aim still matters.
-const CONE_DOT_MIN := 0.35
-const MIN_DIST_M := 2.0
-const MAX_DIST_M := 16.0
-## Light lead: fraction of estimated flight time × receiver planar speed.
-const LEAD_TIME_SCALE := 0.55
-const MAX_LEAD_M := 1.6
-const LOFT_MIN := 0.05
-const LOFT_MAX := 0.16
-const LOB_LOFT_MIN := 0.28
-const LOB_LOFT_MAX := 0.48
+## Cosine of half-cone — ~70° each side so teammate soft-lock is easy (handball = many passes).
+const CONE_DOT_MIN := 0.18
+const MIN_DIST_M := 1.6
+const MAX_DIST_M := 18.0
+## Lead: fraction of estimated flight time × receiver planar speed.
+const LEAD_TIME_SCALE := 0.78
+const MAX_LEAD_M := 2.35
+const LOFT_MIN := 0.08
+const LOFT_MAX := 0.20
+const LOB_LOFT_MIN := 0.30
+const LOB_LOFT_MAX := 0.50
 ## Initial bounce toss is aimed at the floor; loft is applied on the redirect hop.
-const BOUNCE_FLOOR_FRAC := 0.55
-const BOUNCE_HOP_LOFT := 0.28
-const BOUNCE_HOP_SPEED_SCALE := 0.92
-## How much cone-target blends into the aim hint (face / mouse). 0 = pure aim, 1 = lock.
-const ASSIST_BLEND := 0.38
+const BOUNCE_FLOOR_FRAC := 0.52
+const BOUNCE_HOP_LOFT := 0.30
+const BOUNCE_HOP_SPEED_SCALE := 0.94
+## Soft-lock: blend toward cone target so aim still matters but lanes feel clear.
+const ASSIST_BLEND := 0.62
 ## Soft in-flight steer toward intended receiver (keeps feel catchable, not magnetized).
-const FLIGHT_STEER := 0.7
-const FLIGHT_STEER_DIST := 4.2
-const LOB_FLIGHT_STEER_DIST := 5.5
+const FLIGHT_STEER := 0.92
+const FLIGHT_STEER_DIST := 5.2
+const LOB_FLIGHT_STEER_DIST := 6.4
 ## Sticky catch planar radius while a pass is incoming (chest-anchored).
-const CATCH_STICKY_RADIUS := 1.55
-const CATCH_APPROACH_DOT := -0.15
+const CATCH_STICKY_RADIUS := 1.85
+const CATCH_APPROACH_DOT := -0.22
 ## Lob sticky catch allows a taller vertical window + slightly wider planar grab.
-const LOB_CATCH_Y := 2.4
-const LOB_CATCH_STICKY_SCALE := 1.2
-const BOUNCE_CATCH_Y := 1.55
+const LOB_CATCH_Y := 2.55
+const LOB_CATCH_STICKY_SCALE := 1.28
+const BOUNCE_CATCH_Y := 1.7
+## Soft-lock stickiness: prefer recent target when still roughly in aim.
+const SOFT_LOCK_BONUS := 1.35
+const LANE_OPEN_BONUS := 0.85
 
 
 static func pass_type_name(pass_type: int) -> String:
@@ -105,7 +108,8 @@ static func score_in_cone(
 	passer: CharacterBody3D,
 	mate: CharacterBody3D,
 	aim_dir: Vector3,
-	passer_team_id: int
+	passer_team_id: int,
+	soft_lock: CharacterBody3D = null
 ) -> float:
 	if passer == null or mate == null:
 		return -INF
@@ -125,14 +129,21 @@ static func score_in_cone(
 		return -INF
 	var toward_goal := dir.z * (1.0 if passer_team_id == 0 else -1.0)
 	# Prefer open forward lanes; mild distance preference for readable circulation.
-	return forward * 2.6 + toward_goal * 1.2 + d * 0.04
+	var score := forward * 2.8 + toward_goal * 1.35 + d * 0.05
+	# Mid-range lanes (4–10 m) are the bread-and-butter handball pass.
+	if d >= 3.5 and d <= 11.0:
+		score += LANE_OPEN_BONUS
+	if soft_lock != null and mate == soft_lock:
+		score += SOFT_LOCK_BONUS
+	return score
 
 
 static func best_in_cone(
 	passer: CharacterBody3D,
 	roster: Array,
 	aim_dir: Vector3,
-	passer_team_id: int
+	passer_team_id: int,
+	soft_lock: CharacterBody3D = null
 ) -> CharacterBody3D:
 	var best: CharacterBody3D = null
 	var best_score := -INF
@@ -148,10 +159,10 @@ static func best_in_cone(
 			continue
 		if mate.get("excluded") == true or mate.get("on_bench") == true:
 			continue
-		var score := score_in_cone(passer, mate, aim_dir, passer_team_id)
+		var score := score_in_cone(passer, mate, aim_dir, passer_team_id, soft_lock)
 		# Prefer uncontrolled receivers so the human can switch onto the catch.
 		if mate.get("controlled") == false:
-			score += 0.3
+			score += 0.35
 		if score > best_score:
 			best_score = score
 			best = mate
@@ -191,7 +202,7 @@ static func best_outlet_wing(
 	return best
 
 
-## Build aim + loft + impulse for a soft pass with light cone lead assist.
+## Build aim + loft + impulse for a soft pass with teammate soft-lock + lead.
 static func build_pass(
 	passer: CharacterBody3D,
 	target: CharacterBody3D,
@@ -200,9 +211,13 @@ static func build_pass(
 	pass_type: int = PassType.FLAT
 ) -> Dictionary:
 	var from := passer.global_position + Vector3(0, 1.2, 0)
-	# Keep planar chest target for all types — loft bias (not elevated aim) lifts lobs
-	# so we don't double-stack upward aim + LOB loft in Ball.release_and_shoot.
-	var to := target.global_position + Vector3(0, 1.15, 0)
+	# Keep planar chest target — loft bias (not elevated aim) lifts lobs so we
+	# don't double-stack upward aim + LOB loft in Ball.release_and_shoot.
+	# Flat uses a touch higher catch lane for clearer receive arcs.
+	var catch_y := 1.22 if pass_type == PassType.FLAT else 1.15
+	if pass_type == PassType.BOUNCE:
+		catch_y = 1.1
+	var to := target.global_position + Vector3(0, catch_y, 0)
 	var dist := from.distance_to(to)
 	var impulse := (
 		impulse_override if impulse_override > 0.0 else impulse_for_distance(dist, pass_type)
@@ -229,7 +244,7 @@ static func build_pass(
 	if pass_type == PassType.BOUNCE:
 		aim = to_target
 	else:
-		# Light blend: aim still reads as face/mouse, with a nudge into the cone target.
+		# Soft-lock blend: face/mouse still matter, but target lane dominates.
 		aim = hint.lerp(to_target, ASSIST_BLEND).normalized()
 	var loft := loft_for_distance(dist, pass_type)
 	return {

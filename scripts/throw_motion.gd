@@ -40,7 +40,7 @@ const LAND_S := 0.32
 ## Wing corridor: wide X near the attacking goal-area.
 const WING_X_MIN := 5.4
 const WING_GOAL_DEPTH := 11.5
-const WING_AIM_BLEND := 0.42
+const WING_AIM_BLEND := 0.55
 ## Local copies of court meters — avoid class_name cycles with Court/Player.
 const _HALF_LENGTH := 20.0
 const _GOAL_WIDTH := 3.0

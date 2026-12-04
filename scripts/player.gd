@@ -38,8 +38,10 @@ const BODY_RADIUS := 0.32
 ## Standing head-top height, metres. Court is 20 m wide, so a player is ~9.5% of the width.
 const VISUAL_HEIGHT_M := 1.90
 ## Soft push when capsules nest (teleport residue / AI stack). Not a hard lock.
-## Slightly softer than before so body checks read heavier before separating.
-const SEPARATION_PUSH := 13.5
+## Stronger anti-clump so attack/defense don't sit on top of each other.
+const SEPARATION_PUSH := 19.5
+## Extra planar gap beyond 2× body radius for soft depenetration.
+const SEPARATION_EXTRA_M := 0.28
 ## Physics layers: 1=court, 2=player (see project.godot layer_names).
 const COLLISION_LAYER_PLAYER := 2
 const COLLISION_MASK_COURT_AND_PLAYERS := 1 | 2
@@ -967,7 +969,7 @@ func _apply_fake_pose(delta: float) -> void:
 		return
 	if throw_motion_active:
 		return
-	var blend := 1.0 - exp(-18.0 * delta)
+	var blend := 1.0 - exp(-12.0 * delta)
 	_apply_pose_dict(_fake_pose_cache, blend)
 
 
@@ -1145,7 +1147,7 @@ func reset_to_start() -> void:
 func _apply_soft_player_separation() -> void:
 	if on_bench or excluded:
 		return
-	var min_sep := BODY_RADIUS * 2.0
+	var min_sep := BODY_RADIUS * 2.0 + SEPARATION_EXTRA_M
 	for node in get_tree().get_nodes_in_group("players"):
 		if node == self or not (node is Player):
 			continue
@@ -1168,8 +1170,12 @@ func _apply_soft_player_separation() -> void:
 		else:
 			dir /= dist
 		var penetration := min_sep - dist
-		velocity.x += dir.x * penetration * SEPARATION_PUSH
-		velocity.z += dir.z * penetration * SEPARATION_PUSH
+		# Opposing teams push a touch harder so marks don't nest inside attackers.
+		var push := SEPARATION_PUSH
+		if other.team_id != team_id:
+			push *= 1.18
+		velocity.x += dir.x * penetration * push
+		velocity.z += dir.z * penetration * push
 
 
 func face_direction() -> Vector3:
@@ -1376,6 +1382,7 @@ func _ai_defend_block(carrier: Player) -> Vector3:
 	var help := Formations.find_help_threat(self, opponents, mark, ball_pos)
 	var slot := Formations.defense_mark_slot(self, ball_pos, carrier, mark, help)
 	slot = Formations.apply_teammate_spacing(slot, self, _ai_teammate_roster())
+	slot = Formations.apply_opponent_spacing(slot, self, opponents)
 	var carrier_pos := carrier.global_position
 	carrier_pos.y = 0.0
 	slot = _keep_outfield_legal(slot)
@@ -1545,15 +1552,18 @@ func _ai_try_shoot_at_goal(dist: float, nine_m: bool) -> bool:
 		return false
 	var goal := opponent_goal_point()
 	var me := global_position
-	var aim := (goal - (me + Vector3(0, 1.2, 0))).normalized()
-	# Slight aim noise so Away isn't laser-perfect.
-	aim += Vector3(randf_range(-0.06, 0.06), randf_range(-0.02, 0.03), randf_range(-0.04, 0.04))
-	aim = aim.normalized()
+	var from := me + Vector3(0, 1.2, 0)
+	var aim := (goal - from).normalized()
 	var lob := dist < 7.0 and (player_index % 2) == 0 and not nine_m
 	var charge := 0.72 if nine_m else 0.55
+	if not lob:
+		aim = ShotCraft.goal_mouth_assist(from, aim, team_id, charge, false)
+	# Slight aim noise so Away isn't laser-perfect (kept mild after mouth assist).
+	aim += Vector3(randf_range(-0.04, 0.04), randf_range(-0.015, 0.02), randf_range(-0.03, 0.03))
+	aim = aim.normalized()
 	var impulse := ShotCraft.impulse_for_charge(charge, lob)
-	var up := ShotCraft.up_bias(lob)
-	var meta := {"lob": lob, "ai": true, "charge": charge}
+	var up := ShotCraft.release_up_bias(lob, false, -1)
+	var meta := {"lob": lob, "ai": true, "charge": charge, "goal_assist": not lob}
 	if nine_m:
 		meta["nine_meter"] = true
 	if try_shoot(aim, impulse, match_ball, up, meta):
@@ -1806,12 +1816,16 @@ func _try_sticky_pass_catch() -> void:
 	):
 		return
 	var intended := match_ball.pass_intended_receiver()
-	# Intended receiver gets sticky catch; other teammates still get a slightly tighter window.
+	# Never sticky-catch your own pass (passer was re-grabbing after ignore window).
+	var shooter: Variant = match_ball.last_shot_meta.get("shooter", null)
+	if shooter != null and is_instance_valid(shooter) and shooter == self:
+		return
+	# Intended receiver gets sticky catch; other teammates get a tighter window.
 	var sticky := PassCraft.CATCH_STICKY_RADIUS
 	if intended != null and intended != self:
-		sticky *= 0.85
+		sticky *= 0.55
 	elif intended == self:
-		sticky *= 1.12
+		sticky *= 1.15
 	var pass_type := match_ball.pass_type()
 	var y_slack := 1.35
 	if pass_type == PassCraft.PassType.LOB:
@@ -1831,7 +1845,6 @@ func _try_sticky_pass_catch() -> void:
 		if approach < PassCraft.CATCH_APPROACH_DOT:
 			return
 	# Teammate passes only — don't sticky-steal opponent shots labeled as pass.
-	var shooter: Variant = match_ball.last_shot_meta.get("shooter", null)
 	if shooter != null and is_instance_valid(shooter) and shooter is Player:
 		if (shooter as Player).team_id != team_id:
 			return
@@ -2032,15 +2045,17 @@ func hair_style() -> int:
 
 ## Authored standing head-top height in metres (ignores sit/bob offsets).
 func standing_head_top() -> float:
-	# Rest pose: Head local y=1.78 under UpperBody at y=0, box height 0.24 → top 1.90.
+	# Rest pose: Head local y=1.78 under UpperBody at y=0, ~0.24 diam → top 1.90.
 	const HEAD_REST_Y := 1.78
-	const HEAD_SIZE_Y := 0.24
+	const HEAD_RADIUS := 0.12
 	var head := _head if _head else find_child("Head", true, false) as MeshInstance3D
+	if head != null and head.mesh is SphereMesh:
+		var sphere := head.mesh as SphereMesh
+		return HEAD_REST_Y + sphere.radius
 	if head != null and head.mesh is BoxMesh:
 		var box := head.mesh as BoxMesh
-		# Prefer live mesh size, but always evaluate at rest UpperBody (y=0).
 		return HEAD_REST_Y + box.size.y * 0.5
-	return HEAD_REST_Y + HEAD_SIZE_Y * 0.5
+	return HEAD_REST_Y + HEAD_RADIUS
 
 
 ## Head/neck contact region for future foul ladder (R3.5 / R3.6).
@@ -2204,8 +2219,8 @@ func _tick_throw_motion(delta: float) -> void:
 func _apply_throw_pose(delta: float) -> void:
 	if on_bench or excluded or diving or _arm_r == null or fake_active:
 		return
-	# Snappy blend so pass/shoot arm joints visibly drive every frame.
-	var blend := 1.0 - exp(-22.0 * delta)
+	# Smoother blend — joints still drive every frame, less pop between phases.
+	var blend := 1.0 - exp(-14.0 * delta)
 	if throw_motion_active and not _throw_pose_cache.is_empty():
 		_apply_pose_dict(_throw_pose_cache, blend)
 		return
@@ -2299,7 +2314,7 @@ func _ensure_body_parts() -> void:
 	_upper_base_y = 0.0
 	_upper_body.position = Vector3.ZERO
 
-	# Torso = kit color mass (was a full-body capsule).
+	# Torso = kit color mass (capsule reads less cubic than a box).
 	_mesh = get_node_or_null("MeshInstance3D") as MeshInstance3D
 	if _mesh == null:
 		_mesh = MeshInstance3D.new()
@@ -2307,19 +2322,21 @@ func _ensure_body_parts() -> void:
 		add_child(_mesh)
 	if _mesh.get_parent() != _upper_body:
 		_mesh.reparent(_upper_body)
-	var torso_mesh := BoxMesh.new()
-	torso_mesh.size = Vector3(0.42, 0.56, 0.26)
+	var torso_mesh := CapsuleMesh.new()
+	torso_mesh.radius = 0.20
+	torso_mesh.height = 0.58
 	_mesh.mesh = torso_mesh
 	_mesh.position = Vector3(0.0, 1.30, 0.0)
+	_mesh.scale = Vector3(1.05, 1.0, 0.72)
 	_mesh_base_y = _mesh.position.y
 
-	_ensure_box_child(_upper_body, "ChestStripe", Vector3(0.44, 0.10, 0.28), Vector3(0.0, 1.28, 0.06))
-	_ensure_box_child(_upper_body, "ShoulderL", Vector3(0.16, 0.14, 0.16), Vector3(-0.30, 1.54, 0.0))
-	_ensure_box_child(_upper_body, "ShoulderR", Vector3(0.16, 0.14, 0.16), Vector3(0.30, 1.54, 0.0))
+	_ensure_part_child(_upper_body, "ChestStripe", Vector3(0.42, 0.08, 0.24), Vector3(0.0, 1.28, 0.08), "box")
+	_ensure_part_child(_upper_body, "ShoulderL", Vector3(0.15, 0.15, 0.15), Vector3(-0.30, 1.54, 0.0), "sphere")
+	_ensure_part_child(_upper_body, "ShoulderR", Vector3(0.15, 0.15, 0.15), Vector3(0.30, 1.54, 0.0), "sphere")
 
 	# Head / face / hair — head top at VISUAL_HEIGHT_M (1.90).
-	_head = _ensure_box_child(_upper_body, "Head", Vector3(0.24, 0.24, 0.24), Vector3(0.0, 1.78, 0.0))
-	_face_plate = _ensure_box_child(_upper_body, "FacePlate", Vector3(0.18, 0.10, 0.04), Vector3(0.0, 1.78, 0.14))
+	_head = _ensure_part_child(_upper_body, "Head", Vector3(0.24, 0.24, 0.24), Vector3(0.0, 1.78, 0.0), "sphere")
+	_face_plate = _ensure_part_child(_upper_body, "FacePlate", Vector3(0.16, 0.08, 0.04), Vector3(0.0, 1.76, 0.13), "box")
 	_hair = get_node_or_null("Hair") as MeshInstance3D
 	if _hair == null:
 		_hair = _upper_body.get_node_or_null("Hair") as MeshInstance3D
@@ -2370,6 +2387,18 @@ func _cache_body_refs() -> void:
 
 
 func _ensure_box_child(parent: Node3D, node_name: String, size: Vector3, pos: Vector3) -> MeshInstance3D:
+	return _ensure_part_child(parent, node_name, size, pos, "box")
+
+
+## Primitive body part: "box" | "capsule" | "sphere" | "limb_x" | "limb_y".
+## limb_* = stretched sphere (rounder than boxes; no baked rotation vs throw poses).
+func _ensure_part_child(
+	parent: Node3D,
+	node_name: String,
+	size: Vector3,
+	pos: Vector3,
+	kind: String = "box"
+) -> MeshInstance3D:
 	var mi := parent.get_node_or_null(node_name) as MeshInstance3D
 	if mi == null:
 		mi = get_node_or_null(node_name) as MeshInstance3D
@@ -2379,11 +2408,44 @@ func _ensure_box_child(parent: Node3D, node_name: String, size: Vector3, pos: Ve
 			mi = MeshInstance3D.new()
 			mi.name = node_name
 			parent.add_child(mi)
-	var box := BoxMesh.new()
-	box.size = size
-	mi.mesh = box
-	mi.position = pos
 	mi.rotation = Vector3.ZERO
+	match kind:
+		"sphere":
+			var sphere := SphereMesh.new()
+			sphere.radius = maxf(size.x, maxf(size.y, size.z)) * 0.5
+			sphere.height = sphere.radius * 2.0
+			mi.mesh = sphere
+			mi.scale = Vector3.ONE
+		"capsule":
+			# Vertical capsule (Y-up). size.x = height, size.y/z ≈ diameter.
+			var cap := CapsuleMesh.new()
+			var radius := maxf(size.y, size.z) * 0.5
+			cap.radius = radius
+			cap.height = maxf(size.x, radius * 2.05)
+			mi.mesh = cap
+			mi.scale = Vector3.ONE
+		"limb_x":
+			# Rounded oblong along local +X — throw pose rotation_degrees stay valid.
+			var r := maxf(size.y, size.z) * 0.5
+			var s := SphereMesh.new()
+			s.radius = r
+			s.height = r * 2.0
+			mi.mesh = s
+			mi.scale = Vector3(maxf(size.x / (r * 2.0), 1.0), 1.0, 1.0)
+		"limb_y":
+			# Rounded oblong along local +Y (thighs / shins).
+			var ry := maxf(size.y, size.z) * 0.5
+			var sy := SphereMesh.new()
+			sy.radius = ry
+			sy.height = ry * 2.0
+			mi.mesh = sy
+			mi.scale = Vector3(1.0, maxf(size.x / (ry * 2.0), 1.0), 1.0)
+		_:
+			var box := BoxMesh.new()
+			box.size = size
+			mi.mesh = box
+			mi.scale = Vector3.ONE
+	mi.position = pos
 	return mi
 
 
@@ -2391,29 +2453,39 @@ func _apply_hair_style_mesh() -> void:
 	if _hair == null:
 		return
 	var style := hair_style()
-	var box := BoxMesh.new()
 	if style == HairStyle.BALD:
 		# Keep a tiny mesh so the renderer never sees a null MeshInstance.
-		box.size = Vector3(0.02, 0.02, 0.02)
-		_hair.mesh = box
+		var tiny := SphereMesh.new()
+		tiny.radius = 0.01
+		tiny.height = 0.02
+		_hair.mesh = tiny
 		_hair.position = Vector3(0.0, 1.90, 0.0)
 		_hair.visible = false
 		return
 	_hair.visible = true
+	var hair := SphereMesh.new()
 	match style:
 		HairStyle.SHORT:
-			box.size = Vector3(0.26, 0.08, 0.26)
-			_hair.position = Vector3(0.0, 1.92, -0.01)
+			hair.radius = 0.135
+			hair.height = 0.18
+			_hair.position = Vector3(0.0, 1.90, -0.01)
+			_hair.scale = Vector3(1.05, 0.55, 1.05)
 		HairStyle.MID:
-			box.size = Vector3(0.28, 0.14, 0.28)
-			_hair.position = Vector3(0.0, 1.94, -0.02)
+			hair.radius = 0.145
+			hair.height = 0.24
+			_hair.position = Vector3(0.0, 1.91, -0.02)
+			_hair.scale = Vector3(1.08, 0.72, 1.08)
 		HairStyle.LONG:
-			box.size = Vector3(0.26, 0.28, 0.22)
-			_hair.position = Vector3(0.0, 1.88, -0.08)
+			hair.radius = 0.13
+			hair.height = 0.32
+			_hair.position = Vector3(0.0, 1.86, -0.06)
+			_hair.scale = Vector3(1.0, 1.15, 0.9)
 		_:
-			box.size = Vector3(0.26, 0.08, 0.26)
-			_hair.position = Vector3(0.0, 1.92, -0.01)
-	_hair.mesh = box
+			hair.radius = 0.135
+			hair.height = 0.18
+			_hair.position = Vector3(0.0, 1.90, -0.01)
+			_hair.scale = Vector3(1.05, 0.55, 1.05)
+	_hair.mesh = hair
 
 
 func _ensure_head_region() -> void:
@@ -2442,33 +2514,39 @@ func _ensure_head_region() -> void:
 
 
 func _ensure_arms_and_hands() -> void:
-	# Upper-arm boxes stay free-positioned for throw poses (smoke checks ArmR.pos/rot).
-	# Forearms sit between upper arm and hand so elbows read as articulations.
-	var arm_size := Vector3(0.34, 0.12, 0.12) if is_goalkeeper else Vector3(0.28, 0.10, 0.10)
-	_arm_l = _ensure_box_child(
+	# Rounded limb_x + sphere hands — less cubic, elbows still read as joints.
+	# size.x = length along the old box long axis (pose API unchanged).
+	var arm_size := Vector3(0.34, 0.11, 0.11) if is_goalkeeper else Vector3(0.28, 0.095, 0.095)
+	_arm_l = _ensure_part_child(
 		_upper_body, "ArmL", arm_size,
-		Vector3(-0.48, 1.28, 0.02) if is_goalkeeper else Vector3(-0.40, 1.22, 0.02)
+		Vector3(-0.48, 1.28, 0.02) if is_goalkeeper else Vector3(-0.40, 1.22, 0.02),
+		"limb_x"
 	)
-	_arm_r = _ensure_box_child(
+	_arm_r = _ensure_part_child(
 		_upper_body, "ArmR", arm_size,
-		Vector3(0.48, 1.28, 0.02) if is_goalkeeper else Vector3(0.40, 1.22, 0.02)
+		Vector3(0.48, 1.28, 0.02) if is_goalkeeper else Vector3(0.40, 1.22, 0.02),
+		"limb_x"
 	)
-	var forearm_size := Vector3(0.28, 0.09, 0.09) if is_goalkeeper else Vector3(0.24, 0.08, 0.08)
-	_forearm_l = _ensure_box_child(
+	var forearm_size := Vector3(0.28, 0.085, 0.085) if is_goalkeeper else Vector3(0.24, 0.075, 0.075)
+	_forearm_l = _ensure_part_child(
 		_upper_body, "ForearmL", forearm_size,
-		Vector3(-0.60, 1.18, 0.05) if is_goalkeeper else Vector3(-0.50, 1.14, 0.05)
+		Vector3(-0.60, 1.18, 0.05) if is_goalkeeper else Vector3(-0.50, 1.14, 0.05),
+		"limb_x"
 	)
-	_forearm_r = _ensure_box_child(
+	_forearm_r = _ensure_part_child(
 		_upper_body, "ForearmR", forearm_size,
-		Vector3(0.60, 1.18, 0.05) if is_goalkeeper else Vector3(0.50, 1.14, 0.05)
+		Vector3(0.60, 1.18, 0.05) if is_goalkeeper else Vector3(0.50, 1.14, 0.05),
+		"limb_x"
 	)
-	_hand_l = _ensure_box_child(
-		_upper_body, "HandL", Vector3(0.10, 0.08, 0.12),
-		Vector3(-0.70, 1.18, 0.06) if is_goalkeeper else Vector3(-0.58, 1.12, 0.08)
+	_hand_l = _ensure_part_child(
+		_upper_body, "HandL", Vector3(0.10, 0.10, 0.10),
+		Vector3(-0.70, 1.18, 0.06) if is_goalkeeper else Vector3(-0.58, 1.12, 0.08),
+		"sphere"
 	)
-	_hand_r = _ensure_box_child(
-		_upper_body, "HandR", Vector3(0.10, 0.08, 0.12),
-		Vector3(0.70, 1.18, 0.06) if is_goalkeeper else Vector3(0.58, 1.12, 0.08)
+	_hand_r = _ensure_part_child(
+		_upper_body, "HandR", Vector3(0.10, 0.10, 0.10),
+		Vector3(0.70, 1.18, 0.06) if is_goalkeeper else Vector3(0.58, 1.12, 0.08),
+		"sphere"
 	)
 	_arm_l.set_meta("body_region", "upper_arm")
 	_arm_r.set_meta("body_region", "upper_arm")
@@ -2510,7 +2588,8 @@ func _ensure_leg(leg_name: String, x: float) -> Node3D:
 	leg.position = Vector3(x, 0.95, 0.0)
 	leg.rotation = Vector3.ZERO
 	var side := "L" if x < 0.0 else "R"
-	_ensure_box_child(leg, "Thigh%s" % side, Vector3(0.15, 0.40, 0.15), Vector3(0.0, -0.20, 0.0))
+	# Rounded vertical limbs (length on Y).
+	_ensure_part_child(leg, "Thigh%s" % side, Vector3(0.40, 0.14, 0.14), Vector3(0.0, -0.20, 0.0), "limb_y")
 	var shin := leg.get_node_or_null("Shin%s" % side) as Node3D
 	if shin == null:
 		shin = Node3D.new()
@@ -2519,9 +2598,9 @@ func _ensure_leg(leg_name: String, x: float) -> Node3D:
 	shin.position = Vector3(0.0, -0.42, 0.0)
 	shin.rotation = Vector3.ZERO
 	# Keep Sock*/Shoe* names for kit tinting.
-	_ensure_box_child(shin, "Sock%s" % side, Vector3(0.13, 0.38, 0.13), Vector3(0.0, -0.16, 0.0))
+	_ensure_part_child(shin, "Sock%s" % side, Vector3(0.38, 0.12, 0.12), Vector3(0.0, -0.16, 0.0), "limb_y")
 	# Sole ≈ y=0: shin origin world y≈0.53 → shoe center 0.035 above floor.
-	_ensure_box_child(shin, "Shoe%s" % side, Vector3(0.16, 0.07, 0.28), Vector3(0.0, -0.495, 0.05))
+	_ensure_part_child(shin, "Shoe%s" % side, Vector3(0.16, 0.07, 0.28), Vector3(0.0, -0.495, 0.05), "box")
 	# Alias Foot* for requirement naming / smoke (sole marker).
 	if leg.get_node_or_null("Foot%s" % side) == null:
 		var foot_alias := Node3D.new()
@@ -2998,7 +3077,7 @@ func _update_locomotion_anim(delta: float, speed: float) -> void:
 	# Holding without dribble: pivot plant owns legs, but still swing free arm lightly.
 	var pivot_hold := has_ball and not dribbling and pivot_foot != PIVOT_NONE and not is_goalkeeper
 
-	var blend := 1.0 - exp(-12.0 * delta)
+	var blend := 1.0 - exp(-9.5 * delta)
 	# Near-floor counts as grounded so headless / teleport frames still jog.
 	var grounded := is_on_floor() or (global_position.y < 0.2 and velocity.y <= 0.8)
 	if grounded and speed > 0.8 and not pivot_hold:

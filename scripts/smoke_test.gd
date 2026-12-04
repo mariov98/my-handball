@@ -211,14 +211,25 @@ func _ready() -> void:
 		push_error("Smoke: no away outfield")
 		get_tree().quit(1)
 		return
+	# Freeze other Home bodies so Area/AI cannot steal before the Away flip assert.
+	for p in match_node._home_players:
+		if p != player:
+			p.match_frozen = true
+			p.ai_enabled = false
 	ball.release_and_shoot(Vector3(0, 0.2, 1), 0.01)
 	player.has_ball = false
 	await get_tree().create_timer(0.05).timeout
-	if not ball.try_pickup(away):
+	# Clear any mid-frame steal / ignore window, then force Away possession.
+	if ball.carrier != null and ball.carrier != away:
+		ball.carrier.has_ball = false
+		ball.carrier = null
+	ball._ignore_carrier_until = 0.0
+	if ball.carrier != away and not ball.try_pickup(away):
 		push_error("Smoke: away pickup failed")
 		get_tree().quit(1)
 		return
 	away.has_ball = true
+	away.match_frozen = false
 	var z_before := cam.global_position.z
 	match_node._update_camera_attack_side()
 	print("Smoke attack target (away hold)=", cam.get_target_attack_sign())
@@ -239,6 +250,11 @@ func _ready() -> void:
 		push_error("Smoke: camera did not ease behind new attack")
 		get_tree().quit(1)
 		return
+	# Restore Home after the flip assert freeze.
+	for p in match_node._home_players:
+		p.match_frozen = false
+		if not p.controlled and not p.on_bench and not p.excluded:
+			p.ai_enabled = true
 
 	# --- Away AI chase wish (should move toward free ball) ---
 	_smoke_clear_ball(ball)
@@ -5848,6 +5864,150 @@ func _ready() -> void:
 		pass_sum,
 		" gk_clear=",
 		ball.carrier == null
+	)
+
+	# --- Aim / pass / spacing / visuals playtest (2026-12-04) ---
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	# Goal-mouth assist pulls sideways face-aim toward the mouth.
+	var aim_from := Vector3(0.0, 1.2, 8.0)
+	var raw_side := Vector3(0.85, 0.35, 0.4).normalized()
+	var assisted_aim := ShotCraft.goal_mouth_assist(aim_from, raw_side, 0, 0.9, true)
+	if assisted_aim.dot(Vector3(0.0, 0.0, 1.0)) <= raw_side.dot(Vector3(0.0, 0.0, 1.0)):
+		push_error("Smoke aim: mouth assist should pull toward +Z goal")
+		get_tree().quit(1)
+		return
+	if absf(assisted_aim.x) >= absf(raw_side.x) * 0.98:
+		push_error("Smoke aim: mouth assist should reduce extreme lateral miss")
+		get_tree().quit(1)
+		return
+	if ShotCraft.release_up_bias(false, true, -1) > 0.02:
+		push_error("Smoke aim: crosshair shots must not stack loft")
+		get_tree().quit(1)
+		return
+	if ShotCraft.JUMP_SCATTER_BAD > 0.08:
+		push_error("Smoke aim: jump scatter should be tightened")
+		get_tree().quit(1)
+		return
+	# Pass soft-lock / wider cone / lead.
+	if PassCraft.CONE_DOT_MIN > 0.25 or PassCraft.ASSIST_BLEND < 0.55:
+		push_error("Smoke pass: cone/assist should favor teammate soft-lock")
+		get_tree().quit(1)
+		return
+	if PassCraft.LEAD_TIME_SCALE < 0.7 or PassCraft.MAX_LEAD_M < 2.0:
+		push_error("Smoke pass: lead should be more forgiving")
+		get_tree().quit(1)
+		return
+	var ap_passer: Player = null
+	var ap_recv: Player = null
+	for p in match_node._home_players:
+		if p.is_goalkeeper or p.on_bench or p.excluded:
+			continue
+		if ap_passer == null:
+			ap_passer = p
+		elif ap_recv == null:
+			ap_recv = p
+			break
+	if ap_passer == null or ap_recv == null:
+		push_error("Smoke pass: need two home outfielders")
+		get_tree().quit(1)
+		return
+	ap_passer.global_position = Vector3(0.0, ap_passer.start_position.y, 2.0)
+	ap_recv.global_position = Vector3(-4.5, ap_recv.start_position.y, 7.0)
+	ap_recv.velocity = Vector3(-1.5, 0.0, 2.0)
+	var pass_built := PassCraft.build_pass(
+		ap_passer, ap_recv, Vector3(0, 0, 1), -1.0, PassCraft.PassType.FLAT
+	)
+	if pass_built.is_empty() or float(pass_built.get("loft", 0.0)) < PassCraft.LOFT_MIN * 0.9:
+		push_error("Smoke pass: flat pass should build with readable loft")
+		get_tree().quit(1)
+		return
+	var lead_len := PassCraft.lead_offset(
+		ap_recv, ap_passer.global_position, ap_recv.global_position, float(pass_built["impulse"])
+	).length()
+	if lead_len < 0.05:
+		push_error("Smoke pass: moving receiver should get lead")
+		get_tree().quit(1)
+		return
+	# Soft-lock prefers sticky target when both are in cone.
+	var ap_other: Player = null
+	for p in match_node._home_players:
+		if p == ap_passer or p == ap_recv or p.is_goalkeeper or p.on_bench or p.excluded:
+			continue
+		ap_other = p
+		break
+	if ap_other != null:
+		ap_other.global_position = Vector3(3.5, ap_other.start_position.y, 6.5)
+	var lock_roster: Array = [ap_recv]
+	if ap_other != null:
+		lock_roster.append(ap_other)
+	var lock_pick := PassCraft.best_in_cone(
+		ap_passer,
+		lock_roster,
+		Vector3(0, 0, 1),
+		0,
+		ap_recv
+	)
+	if lock_pick != ap_recv:
+		push_error("Smoke pass: soft-lock should prefer sticky teammate")
+		get_tree().quit(1)
+		return
+	# Spacing: wider sep + mark pressure + opponent anti-clump.
+	if Formations.MIN_TEAMMATE_SEP_M < 2.9 or Formations.MARK_PRESSURE_M < 1.9:
+		push_error("Smoke spacing: teammate sep / mark pressure too tight")
+		get_tree().quit(1)
+		return
+	var spaced := Formations.apply_teammate_spacing(
+		ap_passer.global_position, ap_passer, [ap_recv]
+	)
+	if spaced.distance_to(Vector3(ap_recv.global_position.x, 0.0, ap_recv.global_position.z)) < Formations.MIN_TEAMMATE_SEP_M * 0.9:
+		# Force a pile-up then recheck.
+		ap_recv.global_position = ap_passer.global_position + Vector3(0.2, 0.0, 0.1)
+		spaced = Formations.apply_teammate_spacing(
+			ap_passer.global_position, ap_passer, [ap_recv]
+		)
+		if spaced.distance_to(Vector3(ap_recv.global_position.x, 0.0, ap_recv.global_position.z)) < Formations.MIN_TEAMMATE_SEP_M * 0.85:
+			push_error("Smoke spacing: apply_teammate_spacing should clear pile-ups")
+			get_tree().quit(1)
+			return
+	var ap_away: Player = null
+	for p in match_node._away_players:
+		if not p.is_goalkeeper and not p.on_bench and not p.excluded:
+			ap_away = p
+			break
+	if ap_away != null:
+		ap_away.global_position = ap_passer.global_position + Vector3(0.15, 0.0, 0.1)
+		var vs_opp := Formations.apply_opponent_spacing(
+			ap_passer.global_position, ap_passer, [ap_away]
+		)
+		if vs_opp.distance_to(Vector3(ap_away.global_position.x, 0.0, ap_away.global_position.z)) < Formations.MIN_OPPONENT_SEP_M * 0.8:
+			push_error("Smoke spacing: opponent anti-clump should separate")
+			get_tree().quit(1)
+			return
+	# Visuals: rounder primitives (sphere/capsule/limb), not all boxes.
+	var head_mi := pt_player.find_child("Head", true, false) as MeshInstance3D
+	var arm_mi := pt_player.find_child("ArmR", true, false) as MeshInstance3D
+	if head_mi == null or not (head_mi.mesh is SphereMesh):
+		push_error("Smoke visuals: Head should be a SphereMesh")
+		get_tree().quit(1)
+		return
+	if arm_mi == null or not (arm_mi.mesh is SphereMesh):
+		push_error("Smoke visuals: ArmR should use rounded limb sphere")
+		get_tree().quit(1)
+		return
+	if pt_player._mesh == null or not (pt_player._mesh.mesh is CapsuleMesh):
+		push_error("Smoke visuals: torso should be CapsuleMesh")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke aim/pass/spacing/visuals OK assist_z=",
+		assisted_aim.z,
+		" lead=",
+		snapped(lead_len, 0.01),
+		" sep=",
+		Formations.MIN_TEAMMATE_SEP_M,
+		" head_sphere=",
+		head_mi.mesh is SphereMesh
 	)
 
 	print("SMOKE_OK")
