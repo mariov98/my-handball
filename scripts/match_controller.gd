@@ -6,6 +6,7 @@ class_name MatchController
 ## Phase G sim depth (7-man roster, stamina, dead-ball substitutions),
 ## Wave 7 closure: GK sub, remap/help, career/training lite, audio, hotseat.
 ## Lifecycle/clock/events: match-scoped MatchSimulation (Arch §3 / §10) — not an autoload.
+## Actions: match-scoped ActionPipeline (Arch §7 / TEC-005) — Input→Context→Validate.
 
 enum AimMode { FACE, MOUSE_COURT }
 ## Mirrors MatchSimulation.MatchState for smoke / callers (same ordinal values).
@@ -52,6 +53,11 @@ var controlled_player: Player = null
 var controlled_team_id: int = 0
 ## Match-scoped simulation coordinator (lifecycle, clock, typed event log).
 var simulation: MatchSimulation
+## Contextual action pipeline (pass/shoot/jump/dribble gate for human + AI).
+var actions: ActionPipeline
+## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
+var _action_feedback_cd: float = 0.0
+var _action_feedback_last_code: String = ""
 ## Forwarded to MatchSimulation so existing callers / smoke keep working.
 var score_home: int:
 	get:
@@ -147,6 +153,7 @@ var away_controlled_player: Player = null
 func _init() -> void:
 	# Create before property access; added to the tree in _ready (not an autoload).
 	simulation = MatchSimulation.new()
+	actions = ActionPipeline.new()
 
 
 func _ready() -> void:
@@ -156,6 +163,10 @@ func _ready() -> void:
 		simulation.name = "MatchSimulation"
 		add_child(simulation)
 	simulation.configure(period_length_seconds, periods_total)
+	if actions == null:
+		actions = ActionPipeline.new()
+	if not actions.action_evaluated.is_connected(_on_action_evaluated):
+		actions.action_evaluated.connect(_on_action_evaluated)
 	_spawn_roster()
 	_collect_players()
 	_wire_goals()
@@ -329,10 +340,12 @@ func _sandbox_roster_name(team_id: int, idx: int, is_gk: bool) -> String:
 func _configure_ai() -> void:
 	for p in _home_players:
 		p.match_ball = ball
+		p.actions = actions
 		# Phase 4/G: uncontrolled on-court home teammates hold formation slots.
 		p.ai_enabled = (not p.excluded) and (not p.on_bench) and p != controlled_player
 	for p in _away_players:
 		p.match_ball = ball
+		p.actions = actions
 		p.ai_enabled = (
 			(not p.excluded)
 			and (not p.on_bench)
@@ -344,6 +357,7 @@ func _refresh_home_ai() -> void:
 	for p in _home_players:
 		p.ai_enabled = (not p.excluded) and (not p.on_bench) and p != controlled_player
 		p.match_ball = ball
+		p.actions = actions
 	# Hotseat Away stays human (P2) — never re-enable their AI from Home refresh.
 	if away_controlled_player and MetaMode.hotseat_enabled:
 		away_controlled_player.ai_enabled = false
@@ -491,8 +505,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 	# Pass first so RMB/G/RB never starts or finishes a shoot-charge.
+	# Arch §7: pass intent → Context Resolver → Validator before craft.
 	if event.is_action_pressed("pass_ball") and match_state == MatchState.LIVE:
-		if controlled_player and controlled_player.is_faking():
+		var pass_gate := _gate_action(ActionRequest.Kind.PASS, controlled_player)
+		if pass_gate == null or not pass_gate.should_execute():
 			get_viewport().set_input_as_handled()
 			return
 		_end_controlled_dribble()
@@ -504,14 +520,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _pass_suppress_shoot:
 			get_viewport().set_input_as_handled()
 			return
-		if controlled_player and controlled_player.is_faking():
+		var shoot_gate := _gate_action(ActionRequest.Kind.SHOOT, controlled_player)
+		if shoot_gate == null or not shoot_gate.should_execute():
 			get_viewport().set_input_as_handled()
 			return
-		if controlled_player and controlled_player.has_ball:
-			_charging = true
-			_charge_held_s = 0.0
-			_clear_shoot_goal_aim()
-			get_viewport().set_input_as_handled()
+		_charging = true
+		_charge_held_s = 0.0
+		_clear_shoot_goal_aim()
+		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_released("shoot"):
 		_pass_suppress_shoot = false
@@ -540,6 +556,8 @@ func _physics_process(delta: float) -> void:
 	_park_bench_players()
 	_update_stamina_hud()
 	_update_sub_hud()
+	if _action_feedback_cd > 0.0:
+		_action_feedback_cd = maxf(0.0, _action_feedback_cd - delta)
 	if match_state != MatchState.LIVE:
 		return
 	# Clock ownership lives on MatchSimulation (Arch §3).
@@ -603,27 +621,32 @@ func _aim_direction_for(p: Player) -> Vector3:
 
 ## Hold `dribble` (V / R3) while possessing to bounce; release gathers (new steps + 3 s).
 ## Wave 4: soft auto-start near 3 s / last step when legal (HUD still readable).
+## Arch §7: dribble intent gated through ActionPipeline before rules.try_begin_dribble.
 func _update_dribble_input() -> void:
 	if match_state != MatchState.LIVE:
 		_end_controlled_dribble()
 		return
 	_try_soft_auto_dribble()
 	var p := controlled_player
-	if p == null or not p.has_ball or p.is_goalkeeper or ball == null or ball.carrier != p:
-		_end_controlled_dribble()
-		return
-	# Don't bounce while charging a shot — shoot owns the hands.
-	if _charging or p.is_faking():
+	if p == null or ball == null:
 		_end_controlled_dribble()
 		return
 	var want := Input.is_action_pressed("dribble")
 	if want:
+		# Gate start attempts (possession / GK / fake / charge → reject or noop).
+		# Edge-trigger feedback when holding without possession so banners don't spam.
 		if not p.dribbling:
-			if rules.try_begin_dribble(p):
-				p.dribbling = true
-				if p.has_method("clear_pivot_foot"):
-					p.clear_pivot_foot()
-			# Double-dribble violation is handled by rules → restart.
+			var edge := Input.is_action_just_pressed("dribble")
+			var may_start := p.has_ball and not p.is_goalkeeper and ball.carrier == p
+			if may_start or edge:
+				var drib_gate := _gate_action(ActionRequest.Kind.DRIBBLE, p)
+				if drib_gate == null or not drib_gate.should_execute():
+					return
+				if rules.try_begin_dribble(p):
+					p.dribbling = true
+					if p.has_method("clear_pivot_foot"):
+						p.clear_pivot_foot()
+				# Double-dribble violation is handled by rules → restart.
 		elif rules.last_dribble_was_assist:
 			# Player takes over the soft-assist stream; release will gather.
 			rules.last_dribble_was_assist = false
@@ -1186,6 +1209,46 @@ func _try_shoot_charged(held_s: float) -> void:
 ## Instant tap path used by smoke / scripts (full mid charge, flat).
 func _try_shoot() -> void:
 	_try_shoot_charged(ShotCraft.CHARGE_TIME_S * 0.55)
+
+
+## Arch §7 world snapshot for Context Resolver (shared human path).
+func _action_world(extra: Dictionary = {}) -> Dictionary:
+	var world := {
+		"match_live": match_state == MatchState.LIVE,
+		"ball": ball,
+		"charging": _charging,
+		"source": ActionRequest.Source.HUMAN,
+		"sim_time_s": simulation.sim_elapsed_s if simulation else 0.0,
+	}
+	for k in extra:
+		world[k] = extra[k]
+	return world
+
+
+## Evaluate intent through ActionPipeline; returns null if pipeline missing.
+func _gate_action(intent: int, player: Player, extra: Dictionary = {}) -> ActionResult:
+	if actions == null or player == null:
+		return null
+	return actions.evaluate(intent, player, _action_world(extra))
+
+
+## CTRL-008 lite: surface Rejected / Delayed (and defensive no-ball) on HUD.
+func _on_action_evaluated(result: ActionResult) -> void:
+	if result == null or result.request == null:
+		return
+	if result.request.source != ActionRequest.Source.HUMAN:
+		return
+	if hud == null or not hud.has_method("flash_action_feedback"):
+		return
+	# Accepted offense craft stays silent — existing pass/shoot feel owns feedback.
+	if result.is_accepted() and result.should_execute():
+		return
+	var code := result.reason_code
+	if code == _action_feedback_last_code and _action_feedback_cd > 0.0:
+		return
+	_action_feedback_last_code = code
+	_action_feedback_cd = 0.55
+	hud.flash_action_feedback(result)
 
 
 ## Soft pass to best teammate in the aim cone (light lead assist). Never fires a shot.

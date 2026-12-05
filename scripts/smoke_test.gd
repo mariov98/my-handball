@@ -6231,6 +6231,97 @@ func _ready() -> void:
 		def_player.definition.preferred_position
 	)
 
+	# --- Contextual action pipeline (Arch §7 / CTRL-002 / TEC-005) ---
+	if match_node.actions == null or not (match_node.actions is ActionPipeline):
+		push_error("Smoke actions: MatchController must own an ActionPipeline")
+		get_tree().quit(1)
+		return
+	# Possession: pass/shoot/dribble/jump must accept through Context→Validator.
+	_smoke_clear_ball(ball)
+	player.global_position = Vector3(0.0, 0.0, 2.0)
+	player.velocity = Vector3.ZERO
+	ball.global_position = player.global_position + Vector3(0.2, 0.2, 0.2)
+	if ball.carrier:
+		ball.carrier.has_ball = false
+	ball.carrier = player
+	player.has_ball = true
+	var live_world := {
+		"match_live": true,
+		"ball": ball,
+		"source": ActionRequest.Source.HUMAN,
+		"sim_time_s": sim.sim_elapsed_s,
+	}
+	var pass_ok := match_node.actions.evaluate(ActionRequest.Kind.PASS, player, live_world)
+	if pass_ok == null or not pass_ok.should_execute() or pass_ok.request.resolved_kind != ActionRequest.Kind.PASS:
+		push_error("Smoke actions: PASS with possession must accept+execute")
+		get_tree().quit(1)
+		return
+	var shoot_ok := match_node.actions.evaluate(ActionRequest.Kind.SHOOT, player, live_world)
+	if shoot_ok == null or not shoot_ok.should_execute():
+		push_error("Smoke actions: SHOOT with possession must accept+execute")
+		get_tree().quit(1)
+		return
+	# JUMP stays JUMP with/without ball; floor may be false mid-smoke without a physics settle.
+	var jump_req := ActionContextResolver.resolve(ActionRequest.Kind.JUMP, player, live_world)
+	if jump_req == null or jump_req.resolved_kind != ActionRequest.Kind.JUMP:
+		push_error("Smoke actions: JUMP must resolve as JUMP (with or without ball)")
+		get_tree().quit(1)
+		return
+	jump_req.context["on_floor"] = true
+	jump_req.context["diving"] = false
+	var jump_ok := ActionValidator.validate(jump_req)
+	if jump_ok == null or not jump_ok.should_execute():
+		push_error("Smoke actions: JUMP on floor must accept+execute")
+		get_tree().quit(1)
+		return
+	var drib_ok := match_node.actions.evaluate(ActionRequest.Kind.DRIBBLE, player, live_world)
+	if drib_ok == null or not drib_ok.should_execute():
+		push_error("Smoke actions: DRIBBLE with possession must accept+execute")
+		get_tree().quit(1)
+		return
+	# No possession → contextual defensive NOOP (not a shoot/pass execute).
+	player.has_ball = false
+	ball.carrier = null
+	var shoot_noop := match_node.actions.evaluate(ActionRequest.Kind.SHOOT, player, live_world)
+	if (
+		shoot_noop == null
+		or shoot_noop.request.resolved_kind != ActionRequest.Kind.NOOP
+		or shoot_noop.should_execute()
+		or shoot_noop.reason_code != "defensive_noop"
+	):
+		push_error("Smoke actions: SHOOT without possession must be defensive NOOP")
+		get_tree().quit(1)
+		return
+	var pass_noop := match_node.actions.evaluate(ActionRequest.Kind.PASS, player, live_world)
+	if pass_noop == null or pass_noop.should_execute() or pass_noop.reason_code != "defensive_noop":
+		push_error("Smoke actions: PASS without possession must be defensive NOOP")
+		get_tree().quit(1)
+		return
+	# AI must hit the same validator (TEC-011 / AI-008) — reject shoot without ball.
+	var ai_rej := ActionPipeline.gate(
+		ActionRequest.Kind.SHOOT, player, ball, true, ActionRequest.Source.AI
+	)
+	if ai_rej.should_execute():
+		push_error("Smoke actions: AI SHOOT without possession must not execute")
+		get_tree().quit(1)
+		return
+	# Players share the match pipeline instance.
+	if player.actions != match_node.actions:
+		push_error("Smoke actions: players must share MatchController.actions")
+		get_tree().quit(1)
+		return
+	# Restore possession for any trailing checks / clean exit.
+	ball.carrier = player
+	player.has_ball = true
+	print(
+		"Smoke actions OK pass=",
+		ActionResult.status_name(pass_ok.status),
+		" noop_shoot=",
+		shoot_noop.reason_code,
+		" shared=",
+		player.actions == match_node.actions
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
