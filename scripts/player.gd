@@ -138,6 +138,10 @@ var start_yaw: float = 0.0
 var match_ball: Ball = null
 ## Shared ActionPipeline (Arch §7) — same validation path as human input.
 var actions: ActionPipeline = null
+## Shared TacticalCoordinator stub (Arch §8) — formation/role intentions.
+var tactics: TacticalCoordinator = null
+## Last role intention from TacticalCoordinator (debug / smoke / Utility context).
+var last_tactical_intention: Dictionary = {}
 var match_frozen: bool = false
 ## True while GK dive impulse is active.
 var diving: bool = false
@@ -1287,20 +1291,32 @@ func _ai_wish(delta: float) -> Vector3:
 	if on_bench or excluded:
 		return Vector3.ZERO
 	if match_ball == null:
+		_ai_refresh_intention(null)
 		return _steer_toward(Formations.attack_slot(self, start_position))
 
 	if is_goalkeeper:
+		_ai_refresh_intention(match_ball.carrier)
 		return _ai_gk_wish()
 
 	if has_ball and match_ball.carrier == self:
+		_ai_refresh_intention(self)
 		return _ai_attack_with_ball(delta)
 
 	var carrier := match_ball.carrier
+	_ai_refresh_intention(carrier)
 	if carrier == null:
 		return _ai_free_ball_position()
 	if carrier.team_id == team_id:
 		return _ai_support_attack(carrier)
 	return _ai_defend_block(carrier)
+
+
+## Pull formation/role intention from TacticalCoordinator (physics stay in Formations).
+func _ai_refresh_intention(carrier: Player) -> void:
+	if tactics == null:
+		last_tactical_intention = {}
+		return
+	last_tactical_intention = tactics.role_intention(self, carrier)
 
 
 func _ai_gk_wish() -> Vector3:
@@ -1418,18 +1434,30 @@ func _ai_free_ball_position() -> Vector3:
 
 func _ai_defend_block(carrier: Player) -> Vector3:
 	# Wave 5 R4.4: mark threats (ball-side pressure) + help/cover on cutters/pivot.
+	# Arch §8: TacticalCoordinator mark intention; Formations still own the slot.
 	var ball_pos := match_ball.global_position if match_ball else carrier.global_position
 	var opponents := _ai_opponent_roster()
 	var mark := Formations.find_mark_target(self, opponents)
 	var help := Formations.find_help_threat(self, opponents, mark, ball_pos)
-	var slot := Formations.defense_mark_slot(self, ball_pos, carrier, mark, help)
+	var mark_dist := (
+		global_position.distance_to(mark.global_position) if mark != null else 99.0
+	)
+	var marking_carrier := mark != null and mark == carrier
+	var mark_pick := UtilityEvaluator.pick_mark_action(
+		UtilityEvaluator.mark_context(mark != null, mark_dist, help != null, marking_carrier)
+	)
+	# Utility prefers hold-shape MOVE only when mark score fails / no mark — else Formations mark slot.
+	var slot: Vector3
+	if mark_pick.get("ok", false) and int(mark_pick.get("kind", -1)) == UtilityEvaluator.Candidate.MOVE:
+		slot = Formations.defense_slot(self, ball_pos, carrier)
+	else:
+		slot = Formations.defense_mark_slot(self, ball_pos, carrier, mark, help)
 	slot = Formations.apply_teammate_spacing(slot, self, _ai_teammate_roster())
 	slot = Formations.apply_opponent_spacing(slot, self, opponents)
 	var carrier_pos := carrier.global_position
 	carrier_pos.y = 0.0
 	slot = _keep_outfield_legal(slot)
 	var close := carrier_pos.distance_to(global_position) < AI_CONTEST_CLOSE_M
-	var marking_carrier := mark != null and mark == carrier
 	# Readable contest window while pressuring the carrier (arms up — not a steal).
 	if carrier.has_ball and (close or marking_carrier):
 		raise_block(AI_CONTEST_WINDOW_S)
@@ -1666,39 +1694,64 @@ func _ai_attack_with_ball(_delta: float) -> Vector3:
 			return _steer_toward(_keep_outfield_legal(
 				Vector3(goal.x + fake_jab_side * 1.4, 0.0, goal.z)
 			)) * AI_ATTACK_SPEED_SCALE
-	# Take open 9 m / crease looks before recycling. Never stall on back-passes.
 	# Feel: slightly lower lane bar for backs in the shooting belt.
 	var belt_look: bool = dist >= 8.0 and dist <= AI_SHOOT_RANGE and shot_lane >= 0.45
-	var should_shoot: bool = (
-		open_shot
-		or nine_m
-		or belt_look
-		or (crease_look and (not under_pressure or shot_lane >= 0.38 or force_release))
-		or (force_release and (pass_target == null or not forward_pass or open_shot or crease_look))
-	)
-	if match_ball != null and should_shoot and not fake_active:
-		if _ai_try_shoot_at_goal(dist, nine_m):
-			return Vector3.ZERO
-	# Prefer pass under pressure / far from goal / force with a forward/side escape.
-	# Credibility: under mark, clear outlets beat contested holds.
 	var facing_man := Formations.facing_defense_of(self) == Formations.DefenseShape.INDIVIDUAL
 	var side_outlet := _ai_pass_is_side_outlet(pass_target)
-	var safe_outlet := forward_pass or side_outlet
-	var prefer_pass := pass_target != null and not open_shot and (
-		(under_pressure and safe_outlet and not (crease_look and shot_lane >= 0.55))
-		or (force_release and safe_outlet)
-		or (step_warn and under_pressure and safe_outlet)
-		or (dist > AI_CIRCULATE_DIST and forward_pass)
-		or (facing_man and under_pressure and safe_outlet)
+	# Arch §8.6 / AI-001–002: UtilityEvaluator scores pass/shoot/move; ActionPipeline still gates craft.
+	var pass_open := 0.5
+	if pass_target != null:
+		pass_open = Formations.pass_lane_openness(
+			global_position, pass_target.global_position, _ai_opponent_roster()
+		)
+	var util_ctx := UtilityEvaluator.carrier_context(
+		self,
+		dist,
+		under_pressure,
+		shot_lane,
+		pass_target,
+		forward_pass,
+		side_outlet,
+		force_release,
+		step_warn,
+		nine_m,
+		open_shot,
+		crease_look,
+		belt_look,
+		facing_man,
+		_ai_shoot_cd,
+		_ai_pass_cd
 	)
-	# Endless back-passes kill the attack — shoot instead when in range.
-	# Side outlets under pressure stay legal (escape the mark).
-	if prefer_pass and not forward_pass and not side_outlet and dist <= AI_SHOOT_RANGE:
-		prefer_pass = false
-		if match_ball != null and not fake_active and _ai_try_shoot_at_goal(dist, nine_m):
-			return Vector3.ZERO
-	if match_ball != null and prefer_pass and _ai_pass_cd <= 0.0 and not fake_active:
-		if _ai_try_pass(pass_target):
+	util_ctx["pass_openness"] = pass_open
+	var util_pick := UtilityEvaluator.pick_carrier_action(util_ctx)
+	if util_pick.get("ok", false) and match_ball != null and not fake_active:
+		var kind := int(util_pick.get("kind", -1))
+		if kind == UtilityEvaluator.Candidate.SHOOT:
+			if _ai_try_shoot_at_goal(dist, nine_m):
+				return Vector3.ZERO
+		elif kind == UtilityEvaluator.Candidate.PASS:
+			if pass_target != null and _ai_try_pass(pass_target):
+				return Vector3.ZERO
+		elif kind == UtilityEvaluator.Candidate.MOVE:
+			pass  # fall through to drive
+		# Craft/gate failed after a clear pick — continue with legacy release / drive.
+	else:
+		# Scores failed / inconclusive → legacy heuristic (feel-safe fallback).
+		if _ai_attack_carrier_heuristic_release(
+			dist,
+			nine_m,
+			open_shot,
+			crease_look,
+			belt_look,
+			under_pressure,
+			shot_lane,
+			force_release,
+			step_warn,
+			pass_target,
+			forward_pass,
+			side_outlet,
+			facing_man
+		):
 			return Vector3.ZERO
 	# Last-chance release so possessions end in a shot or turnover, not a stall.
 	if match_ball != null and force_release and not fake_active:
@@ -1710,6 +1763,50 @@ func _ai_attack_with_ball(_delta: float) -> Vector3:
 	var approach := Formations.attack_drive_for_style(self, me)
 	approach = _keep_outfield_legal(approach)
 	return _steer_toward(approach) * AI_ATTACK_SPEED_SCALE
+
+
+## Legacy carrier shoot/pass preference when Utility scores fail or tie (feel-safe).
+func _ai_attack_carrier_heuristic_release(
+	dist: float,
+	nine_m: bool,
+	open_shot: bool,
+	crease_look: bool,
+	belt_look: bool,
+	under_pressure: bool,
+	shot_lane: float,
+	force_release: bool,
+	step_warn: bool,
+	pass_target: Player,
+	forward_pass: bool,
+	side_outlet: bool,
+	facing_man: bool
+) -> bool:
+	var should_shoot: bool = (
+		open_shot
+		or nine_m
+		or belt_look
+		or (crease_look and (not under_pressure or shot_lane >= 0.38 or force_release))
+		or (force_release and (pass_target == null or not forward_pass or open_shot or crease_look))
+	)
+	if match_ball != null and should_shoot and not fake_active:
+		if _ai_try_shoot_at_goal(dist, nine_m):
+			return true
+	var safe_outlet := forward_pass or side_outlet
+	var prefer_pass := pass_target != null and not open_shot and (
+		(under_pressure and safe_outlet and not (crease_look and shot_lane >= 0.55))
+		or (force_release and safe_outlet)
+		or (step_warn and under_pressure and safe_outlet)
+		or (dist > AI_CIRCULATE_DIST and forward_pass)
+		or (facing_man and under_pressure and safe_outlet)
+	)
+	if prefer_pass and not forward_pass and not side_outlet and dist <= AI_SHOOT_RANGE:
+		prefer_pass = false
+		if match_ball != null and not fake_active and _ai_try_shoot_at_goal(dist, nine_m):
+			return true
+	if match_ball != null and prefer_pass and _ai_pass_cd <= 0.0 and not fake_active:
+		if _ai_try_pass(pass_target):
+			return true
+	return false
 
 
 ## Soft pass to a teammate (used by MatchController + Away AI).
