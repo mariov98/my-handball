@@ -1,0 +1,22 @@
+[gd_resource type="Resource" script_class="PlayerDefinition" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/players/player_definition.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+player_id = "sample_wing"
+display_name = "Sample Wing"
+preferred_position = "LW"
+dominant_hand = "left"
+height_m = 1.88
+is_goalkeeper = false
+speed = 62
+acceleration = 60
+agility = 58
+jump = 56
+stamina = 50
+shooting = 54
+passing = 50
+catching = 50
+composure = 48
+decision_making = 50

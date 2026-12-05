@@ -287,6 +287,10 @@ func _spawn_player(parent: Node, team_id: int, color: Color, spot: Dictionary) -
 	p.bench_slot = int(spot.get("slot", maxi(0, int(spot["idx"]) - 7)))
 	p.body_color = color.darkened(0.15) if spot["gk"] else color
 	p.roster_name = _sandbox_roster_name(team_id, int(spot["idx"]), bool(spot["gk"]))
+	# Arch §9: static definition Resource vs live runtime on the node.
+	p.definition = PlayerDefinition.sandbox_for(
+		team_id, int(spot["idx"]), bool(spot["gk"]), p.roster_name
+	)
 	var kind := "GK" if spot["gk"] else ("BN" if p.on_bench else "OF")
 	p.name = "%s_%s%d" % [
 		"Home" if team_id == 0 else "Away",
@@ -1126,7 +1130,9 @@ func _try_shoot_charged(held_s: float) -> void:
 	if controlled_player.jump_shot_active:
 		impulse = ShotCraft.apply_window_bonus(impulse, jump_q, controlled_player.jump_shot_air_s)
 	# Phase G: low stamina softens accuracy (lateral scatter) and impulse slightly.
+	# PLY-002: definition shooting/composure also nudge scatter (impulse scales in try_shoot).
 	var acc := controlled_player.stamina_accuracy_mul()
+	acc *= controlled_player.attr_shooting_accuracy_mul()
 	if acc < 0.98:
 		var scatter := (1.0 - acc) * 0.12
 		aim += Vector3(
@@ -1632,6 +1638,7 @@ func _on_ball_released(player: Player) -> void:
 		else:
 			simulation.record_shot(player, pos, meta)
 		simulation.record_possession(player, false)
+	_update_stats_hud(false)
 	_update_rules_hud()
 
 
@@ -2350,10 +2357,18 @@ func _on_goal_scored(scoring_team_id: int, goal_owner_team_id: int) -> void:
 	_set_players_frozen(true)
 	simulation.add_goal(scoring_team_id)
 	var goal_pos := ball.global_position if ball else Vector3.ZERO
-	simulation.record_goal(scoring_team_id, goal_pos)
+	var scorer: Player = null
+	if ball != null:
+		var raw_shooter: Variant = ball.last_shot_meta.get("shooter", null)
+		if raw_shooter == null:
+			raw_shooter = ball.last_shot_meta.get("passer", null)
+		if raw_shooter is Player and is_instance_valid(raw_shooter):
+			scorer = raw_shooter as Player
+	simulation.record_goal(scoring_team_id, goal_pos, scorer)
 	print("GOAL! Home %d — Away %d (kickoff → team %d)" % [score_home, score_away, goal_owner_team_id])
 	if hud and hud.has_method("set_score"):
 		hud.set_score(score_home, score_away)
+	_update_stats_hud(true)
 	if _match_audio:
 		_match_audio.play_goal_cheer()
 	if MetaMode.play_mode == MetaMode.PlayMode.TRAINING and scoring_team_id == 0:
@@ -2380,13 +2395,18 @@ func _on_period_expired() -> void:
 	_clear_wall_cue()
 	_set_players_frozen(true)
 	print("Period %d ended. Score Home %d — Away %d" % [current_period, score_home, score_away])
+	_update_stats_hud(true)
+	var stats_line := ""
+	if simulation and simulation.statistics:
+		stats_line = simulation.statistics.period_report()
+		print("Period stats: ", stats_line)
 	if current_period >= periods_total:
 		match_state = MatchState.MATCH_OVER
 		simulation.record_match_finished()
 		MetaMode.record_match_result(score_home, score_away)
 		_update_meta_hud()
 		if hud and hud.has_method("flash_match_over"):
-			hud.flash_match_over(score_home, score_away)
+			hud.flash_match_over(score_home, score_away, stats_line)
 		print(
 			"MATCH OVER. Final Home %d — Away %d · %s"
 			% [score_home, score_away, MetaMode.season_summary()]
@@ -2394,7 +2414,7 @@ func _on_period_expired() -> void:
 		_set_players_frozen(true)
 		return
 	if hud and hud.has_method("flash_period_end"):
-		hud.flash_period_end(current_period)
+		hud.flash_period_end(current_period, stats_line)
 	await get_tree().create_timer(PERIOD_BREAK_DELAY).timeout
 	simulation.advance_period()
 	# Alternate kickoff each period: home starts P1, away starts P2, …
@@ -2553,6 +2573,15 @@ func _refresh_hud() -> void:
 	if hud and hud.has_method("set_aim_mode"):
 		hud.set_aim_mode(_aim_mode_label())
 	_update_shapes_hud()
+	_update_stats_hud(false)
+
+
+func _update_stats_hud(force_visible: bool = false) -> void:
+	if hud == null or not hud.has_method("set_match_stats"):
+		return
+	if simulation == null or simulation.statistics == null:
+		return
+	hud.set_match_stats(simulation.statistics.hud_summary(), force_visible)
 
 
 func _first_outfield(roster: Array[Player]) -> Player:

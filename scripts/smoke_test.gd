@@ -6108,6 +6108,129 @@ func _ready() -> void:
 		log.events_of_type(MatchEventSystem.Type.GOAL_SCORED).size()
 	)
 
+	# --- Match statistics from event log (SIM-007 / Arch §10) ---
+	var stats := sim.statistics
+	if stats == null or not (stats is MatchStatisticsSystem):
+		push_error("Smoke stats: MatchSimulation must own MatchStatisticsSystem")
+		get_tree().quit(1)
+		return
+	sim.rebuild_statistics()
+	var home_stats: Dictionary = stats.team_stats(0)
+	var away_stats: Dictionary = stats.team_stats(1)
+	if int(home_stats.get("shots", 0)) + int(away_stats.get("shots", 0)) <= 0:
+		push_error("Smoke stats: expected team shots derived from SHOT_TAKEN events")
+		get_tree().quit(1)
+		return
+	if int(home_stats.get("passes", 0)) + int(away_stats.get("passes", 0)) <= 0:
+		push_error("Smoke stats: expected team passes derived from PASS_COMPLETED events")
+		get_tree().quit(1)
+		return
+	if int(home_stats.get("goals", 0)) + int(away_stats.get("goals", 0)) <= 0:
+		push_error("Smoke stats: expected team goals derived from GOAL_SCORED events")
+		get_tree().quit(1)
+		return
+	if int(home_stats.get("fouls", 0)) + int(away_stats.get("fouls", 0)) <= 0:
+		push_error("Smoke stats: expected fouls derived from FOUL_DETECTED events")
+		get_tree().quit(1)
+		return
+	if int(home_stats.get("saves", 0)) + int(away_stats.get("saves", 0)) <= 0:
+		push_error("Smoke stats: expected saves derived from SHOT_SAVED events")
+		get_tree().quit(1)
+		return
+	if int(home_stats.get("subs", 0)) + int(away_stats.get("subs", 0)) <= 0:
+		push_error("Smoke stats: expected subs derived from PLAYER_SUBSTITUTED events")
+		get_tree().quit(1)
+		return
+	if int(home_stats.get("possessions", 0)) + int(away_stats.get("possessions", 0)) <= 0:
+		push_error("Smoke stats: expected possessions derived from BALL_POSSESSION_CHANGED")
+		get_tree().quit(1)
+		return
+	var hud_line := stats.hud_summary()
+	if hud_line.find("Stats H") < 0 or hud_line.find("S") < 0:
+		push_error("Smoke stats: hud_summary missing expected team readout")
+		get_tree().quit(1)
+		return
+	if match_node.hud and match_node.hud.has_method("set_match_stats"):
+		match_node.hud.set_match_stats(hud_line, true)
+		if match_node.hud.stats_label == null or not match_node.hud.stats_label.visible:
+			push_error("Smoke stats: HUD stats strip should be visible after set_match_stats")
+			get_tree().quit(1)
+			return
+	# Individual rows exist for shooters / passers when player_id stamped.
+	var any_player_row := false
+	for pid in stats.players.keys():
+		var row: Dictionary = stats.players[pid]
+		if int(row.get("shots", 0)) > 0 or int(row.get("passes", 0)) > 0:
+			any_player_row = true
+			break
+	if not any_player_row:
+		push_error("Smoke stats: expected at least one individual player stats row")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke stats OK ",
+		hud_line,
+		" players=",
+		stats.players.size()
+	)
+
+	# --- PlayerDefinition Resource + runtime split (Arch §9 / PLY-002) ---
+	var def_player: Player = match_node._first_outfield(match_node._home_players)
+	if def_player == null or def_player.definition == null:
+		push_error("Smoke attrs: spawned players must carry a PlayerDefinition Resource")
+		get_tree().quit(1)
+		return
+	if not (def_player.definition is PlayerDefinition):
+		push_error("Smoke attrs: definition must be PlayerDefinition")
+		get_tree().quit(1)
+		return
+	var base_speed_mul := def_player.attr_speed_mul()
+	var base_shoot_mul := def_player.attr_shooting_impulse_mul()
+	# Mutate a copy definition — static attrs are on the Resource, not runtime stamina.
+	var tuned := def_player.definition.duplicate(true) as PlayerDefinition
+	tuned.speed = 80
+	tuned.acceleration = 75
+	tuned.shooting = 80
+	tuned.composure = 70
+	def_player.definition = tuned
+	if def_player.attr_speed_mul() <= base_speed_mul:
+		push_error("Smoke attrs: higher speed attr must raise speed mul")
+		get_tree().quit(1)
+		return
+	if def_player.attr_shooting_impulse_mul() <= base_shoot_mul:
+		push_error("Smoke attrs: higher shooting attr must raise impulse mul")
+		get_tree().quit(1)
+		return
+	if absf(def_player.attr_speed_mul() - 1.0) > 0.15:
+		push_error("Smoke attrs: speed mul must stay in soft band (~±10%)")
+		get_tree().quit(1)
+		return
+	var runtime := def_player.capture_runtime_state(sim.player_runtime_id(def_player))
+	if runtime == null or not (runtime is PlayerRuntimeState):
+		push_error("Smoke attrs: capture_runtime_state must return PlayerRuntimeState")
+		get_tree().quit(1)
+		return
+	# Runtime fatigue is live stamina; definition.stamina stays untouched by drain.
+	var def_stam_before := int(def_player.definition.stamina)
+	def_player.drain_stamina(20.0)
+	if int(def_player.definition.stamina) != def_stam_before:
+		push_error("Smoke attrs: draining runtime stamina must not mutate definition.stamina")
+		get_tree().quit(1)
+		return
+	var sample_res := load("res://resources/players/sandbox_wing.tres")
+	if sample_res == null or not (sample_res is PlayerDefinition):
+		push_error("Smoke attrs: sample sandbox_wing.tres must load as PlayerDefinition")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke attrs OK speed_mul=",
+		snapped(def_player.attr_speed_mul(), 0.01),
+		" shoot_mul=",
+		snapped(def_player.attr_shooting_impulse_mul(), 0.01),
+		" role=",
+		def_player.definition.preferred_position
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
