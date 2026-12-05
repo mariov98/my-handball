@@ -7,6 +7,7 @@ class_name MatchController
 ## Wave 7 closure: GK sub, remap/help, career/training lite, audio, hotseat.
 ## Lifecycle/clock/events: match-scoped MatchSimulation (Arch §3 / §10) — not an autoload.
 ## Actions: match-scoped ActionPipeline (Arch §7 / TEC-005) — Input→Context→Validate.
+## AI: match-scoped TacticalCoordinator stub (Arch §8) — formation/role intentions.
 
 enum AimMode { FACE, MOUSE_COURT }
 ## Mirrors MatchSimulation.MatchState for smoke / callers (same ordinal values).
@@ -55,6 +56,8 @@ var controlled_team_id: int = 0
 var simulation: MatchSimulation
 ## Contextual action pipeline (pass/shoot/jump/dribble gate for human + AI).
 var actions: ActionPipeline
+## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
+var tactics: TacticalCoordinator
 ## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
 var _action_feedback_cd: float = 0.0
 var _action_feedback_last_code: String = ""
@@ -154,6 +157,7 @@ func _init() -> void:
 	# Create before property access; added to the tree in _ready (not an autoload).
 	simulation = MatchSimulation.new()
 	actions = ActionPipeline.new()
+	tactics = TacticalCoordinator.new()
 
 
 func _ready() -> void:
@@ -165,6 +169,8 @@ func _ready() -> void:
 	simulation.configure(period_length_seconds, periods_total)
 	if actions == null:
 		actions = ActionPipeline.new()
+	if tactics == null:
+		tactics = TacticalCoordinator.new()
 	if not actions.action_evaluated.is_connected(_on_action_evaluated):
 		actions.action_evaluated.connect(_on_action_evaluated)
 	_spawn_roster()
@@ -338,14 +344,18 @@ func _sandbox_roster_name(team_id: int, idx: int, is_gk: bool) -> String:
 
 
 func _configure_ai() -> void:
+	if tactics == null:
+		tactics = TacticalCoordinator.new()
 	for p in _home_players:
 		p.match_ball = ball
 		p.actions = actions
+		p.tactics = tactics
 		# Phase 4/G: uncontrolled on-court home teammates hold formation slots.
 		p.ai_enabled = (not p.excluded) and (not p.on_bench) and p != controlled_player
 	for p in _away_players:
 		p.match_ball = ball
 		p.actions = actions
+		p.tactics = tactics
 		p.ai_enabled = (
 			(not p.excluded)
 			and (not p.on_bench)
@@ -358,6 +368,7 @@ func _refresh_home_ai() -> void:
 		p.ai_enabled = (not p.excluded) and (not p.on_bench) and p != controlled_player
 		p.match_ball = ball
 		p.actions = actions
+		p.tactics = tactics
 	# Hotseat Away stays human (P2) — never re-enable their AI from Home refresh.
 	if away_controlled_player and MetaMode.hotseat_enabled:
 		away_controlled_player.ai_enabled = false
@@ -803,48 +814,35 @@ func _toggle_home_defense_shape() -> void:
 
 
 ## Push team shape enums onto each player so Formations slot helpers can read them.
+## Intentions also live on TacticalCoordinator (Arch §8) — Formations still own slots.
 func _sync_team_shapes() -> void:
+	if tactics == null:
+		tactics = TacticalCoordinator.new()
+	tactics.sync_from_match(
+		home_attack_shape, home_defense_shape, away_attack_shape, away_defense_shape
+	)
 	for p in _home_players:
 		p.attack_shape = home_attack_shape
 		p.defense_shape = home_defense_shape
 		p.facing_defense_shape = away_defense_shape
+		p.tactics = tactics
 	for p in _away_players:
 		p.attack_shape = away_attack_shape
 		p.defense_shape = away_defense_shape
 		p.facing_defense_shape = home_defense_shape
+		p.tactics = tactics
 
 
-## Away AI: score/time shape picks (Wave 6 adds 3-2-1 / Man lite).
+## Away AI: score/time shape picks via TacticalCoordinator (Wave 6 3-2-1 / Man lite).
 ## Losing late / down 2+ still picks 5-1 (OneUp) so Phase E smoke stays stable.
 func _update_away_shapes() -> void:
 	var score_diff := score_away - score_home
 	var time_frac := clock_remaining / maxf(period_length_seconds, 1.0)
-	var late := false
-	if current_period >= periods_total:
-		late = time_frac < 0.40
-	else:
-		late = time_frac < 0.20
-	var next_atk := Formations.AttackShape.WIDE
-	var next_def := Formations.DefenseShape.FLAT
-	if score_diff < 0:
-		# Losing: crash the line; press with 5-1 when late or down by 2+.
-		# Down by 3+ late → man pressure (lite).
-		next_atk = Formations.AttackShape.CRASH
-		if score_diff <= -3 and late:
-			next_def = Formations.DefenseShape.INDIVIDUAL
-		elif late or score_diff <= -2:
-			next_def = Formations.DefenseShape.ONE_UP
-		else:
-			next_def = Formations.DefenseShape.FLAT
-	elif score_diff > 0:
-		next_atk = Formations.AttackShape.WIDE
-		next_def = Formations.DefenseShape.FLAT
-	else:
-		# Tied: late → Crash + 3-2-1; early → Wide + 6-0.
-		next_atk = Formations.AttackShape.CRASH if late else Formations.AttackShape.WIDE
-		next_def = (
-			Formations.DefenseShape.THREE_TWO_ONE if late else Formations.DefenseShape.FLAT
-		)
+	var pick := TacticalCoordinator.suggest_away_shapes(
+		score_diff, time_frac, current_period, periods_total
+	)
+	var next_atk: int = int(pick.get("attack_shape", Formations.AttackShape.WIDE))
+	var next_def: int = int(pick.get("defense_shape", Formations.DefenseShape.FLAT))
 	if next_atk != away_attack_shape or next_def != away_defense_shape:
 		away_attack_shape = next_atk
 		away_defense_shape = next_def
