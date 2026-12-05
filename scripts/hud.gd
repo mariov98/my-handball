@@ -42,6 +42,7 @@ var sub_label: Label
 var exclusion_label: Label
 var wall_cue_label: Label
 var meta_label: Label
+var stats_label: Label
 var _goal_crosshair: Control
 var _help_overlay: ColorRect
 var _help_text: Label
@@ -72,6 +73,7 @@ func _ready() -> void:
 	_ensure_exclusion_label()
 	_ensure_wall_cue_label()
 	_ensure_meta_label()
+	_ensure_stats_label()
 	_ensure_goal_crosshair()
 	_ensure_help_overlay()
 
@@ -568,12 +570,39 @@ func flash_rule(message: String, code: String = "") -> void:
 	_flash_center(banner_label, message, hold, 0.35, color)
 
 
-func flash_period_end(period: int) -> void:
-	_flash_center(banner_label, "End of period %d" % period, 1.2, 0.5, COLOR_BANNER_DEFAULT)
+func flash_period_end(period: int, stats_line: String = "") -> void:
+	var msg := "End of period %d" % period
+	if not stats_line.is_empty():
+		msg = "%s\n%s" % [msg, stats_line]
+	_flash_center(banner_label, msg, 1.6 if stats_line.is_empty() else 2.2, 0.5, COLOR_BANNER_DEFAULT)
+	if not stats_line.is_empty():
+		set_match_stats(stats_line, true)
 
 
-func flash_match_over(home: int, away: int) -> void:
-	_flash_center(banner_label, "FULL TIME  %d — %d" % [home, away], 2.5, 0.8, COLOR_BANNER_DEFAULT)
+func flash_match_over(home: int, away: int, stats_line: String = "") -> void:
+	var msg := "FULL TIME  %d — %d" % [home, away]
+	if not stats_line.is_empty():
+		msg = "%s\n%s" % [msg, stats_line]
+	_flash_center(banner_label, msg, 2.5 if stats_line.is_empty() else 3.2, 0.8, COLOR_BANNER_DEFAULT)
+	if not stats_line.is_empty():
+		set_match_stats(stats_line, true)
+
+
+## SIM-007 live / end-of-period stats strip derived from the event log.
+func set_match_stats(text: String, force_visible: bool = false) -> void:
+	_ensure_stats_label()
+	if stats_label == null:
+		return
+	if text.is_empty():
+		stats_label.visible = false
+		stats_label.text = ""
+		return
+	stats_label.visible = true
+	stats_label.text = text
+	if force_visible:
+		stats_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.75, 1.0))
+	else:
+		stats_label.add_theme_color_override("font_color", Color(0.82, 0.9, 0.95, 0.88))
 
 
 func _pulse_steps() -> void:
@@ -725,6 +754,26 @@ func _ensure_meta_label() -> void:
 	meta_label.add_theme_constant_override("shadow_offset_y", 1)
 	meta_label.text = "Friendly · Season 0W-0D-0L · kit 0"
 	$Root.add_child(meta_label)
+
+
+func _ensure_stats_label() -> void:
+	if stats_label and is_instance_valid(stats_label):
+		return
+	stats_label = get_node_or_null("Root/StatsLabel") as Label
+	if stats_label:
+		return
+	stats_label = Label.new()
+	stats_label.name = "StatsLabel"
+	stats_label.visible = false
+	stats_label.position = Vector2(200, 102)
+	stats_label.size = Vector2(880, 28)
+	stats_label.add_theme_font_size_override("font_size", 13)
+	stats_label.add_theme_color_override("font_color", Color(0.82, 0.9, 0.95, 0.88))
+	stats_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.65))
+	stats_label.add_theme_constant_override("shadow_offset_x", 1)
+	stats_label.add_theme_constant_override("shadow_offset_y", 1)
+	stats_label.text = ""
+	$Root.add_child(stats_label)
 
 
 func _ensure_help_overlay() -> void:

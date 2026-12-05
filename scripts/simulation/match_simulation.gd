@@ -30,12 +30,18 @@ var match_state: MatchState = MatchState.PRE_KICKOFF
 ## Simulation-elapsed seconds (runs whenever tick_clock is called).
 var sim_elapsed_s: float = 0.0
 var events: MatchEventSystem
+## SIM-007 stats derived from the typed event log.
+var statistics: MatchStatisticsSystem
 
 
 func _init() -> void:
 	events = MatchEventSystem.new()
+	statistics = MatchStatisticsSystem.new()
 	match_id = "m_%d_%d" % [Time.get_unix_time_from_system(), Time.get_ticks_msec()]
 	events.match_id = match_id
+	statistics.match_id = match_id
+	if not events.event_recorded.is_connected(_on_event_recorded):
+		events.event_recorded.connect(_on_event_recorded)
 
 
 func configure(period_len: float, periods: int) -> void:
@@ -49,6 +55,8 @@ func configure(period_len: float, periods: int) -> void:
 	sim_elapsed_s = 0.0
 	events.match_id = match_id
 	events.clear()
+	statistics.clear()
+	statistics.match_id = match_id
 
 
 func set_match_state(new_state: MatchState) -> void:
@@ -107,6 +115,16 @@ func record(
 	)
 
 
+func _on_event_recorded(event: Dictionary) -> void:
+	if statistics:
+		statistics.ingest(event)
+
+
+func rebuild_statistics() -> void:
+	if statistics and events:
+		statistics.rebuild(events)
+
+
 func player_runtime_id(player: Player) -> int:
 	if player == null or not is_instance_valid(player):
 		return -1
@@ -139,15 +157,24 @@ func record_match_finished() -> void:
 	match_finished.emit()
 
 
-func record_goal(scoring_team_id: int, position: Vector3 = Vector3.ZERO) -> void:
+func record_goal(
+	scoring_team_id: int,
+	position: Vector3 = Vector3.ZERO,
+	scorer: Player = null
+) -> void:
+	var pid := player_runtime_id(scorer)
 	record(
 		MatchEventSystem.Type.GOAL_SCORED,
 		scoring_team_id,
-		-1,
+		pid,
 		position,
 		-1,
 		"goal",
-		{"score_home": score_home, "score_away": score_away}
+		{
+			"score_home": score_home,
+			"score_away": score_away,
+			"scorer_id": pid,
+		}
 	)
 
 

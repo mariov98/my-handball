@@ -122,6 +122,8 @@ const STAMINA_ACCURACY_FLOOR := 0.62
 @export var body_color: Color = Color(0.2, 0.45, 0.9)
 ## Sandbox roster display name (indicator / HUD). Empty → role + jersey.
 @export var roster_name: String = ""
+## Arch §9 / PLY-002: static definition Resource (attrs). Runtime fatigue/etc stay on this node.
+@export var definition: PlayerDefinition
 
 var controlled: bool = false
 ## 0 = CPU / none · 1 = P1 · 2 = P2 (human pad for control indicator).
@@ -404,6 +406,8 @@ func _physics_process(delta: float) -> void:
 		wish = _clamp_gk_seven_m_wish(wish)
 
 	var target_speed := SPEED * (0.85 if is_goalkeeper else 1.0)
+	# PLY-002: definition speed nudges max planar speed (soft ~±10%).
+	target_speed *= attr_speed_mul()
 	if is_goalkeeper and not diving:
 		# Quicker lateral shuffle on the line.
 		target_speed *= GK_LATERAL_BOOST
@@ -427,7 +431,10 @@ func _physics_process(delta: float) -> void:
 		var speeding_up := des_len > cur_len + 0.15
 		var rate: float
 		if is_on_floor():
-			rate = GROUND_ACCEL_RATE if speeding_up or des_len > 0.35 else GROUND_DECEL_RATE
+			if speeding_up or des_len > 0.35:
+				rate = GROUND_ACCEL_RATE * attr_accel_mul()
+			else:
+				rate = GROUND_DECEL_RATE
 		else:
 			rate = AIR_ACCEL_RATE
 		var blend := 1.0 - exp(-rate * delta)
@@ -543,6 +550,11 @@ func try_shoot(
 	var wing := bool(shot_meta.get("wing_shot", false)) or ThrowMotion.is_wing_finish_context(self)
 	if wing and not is_pass:
 		shot_meta["wing_shot"] = true
+	# PLY-002: attrs scale throw quality for both human and AI release paths.
+	if is_pass:
+		impulse_strength *= attr_passing_impulse_mul()
+	else:
+		impulse_strength *= attr_shooting_impulse_mul()
 	_begin_throw_from_release(aim_dir, shot_meta, is_pass, wing)
 	possession_changed.emit(false)
 	ball.release_and_shoot(aim_dir, impulse_strength, up_bias, shot_meta)
@@ -675,6 +687,32 @@ func stamina_accuracy_mul() -> float:
 		return 1.0
 	var low_t := clampf(t / (STAMINA_LOW / STAMINA_MAX), 0.0, 1.0)
 	return lerpf(STAMINA_ACCURACY_FLOOR, 1.0, low_t)
+
+
+## --- PLY-002 attribute helpers (definition Resource; 1.0 when unset) ---
+func attr_speed_mul() -> float:
+	return definition.speed_mul() if definition else 1.0
+
+
+func attr_accel_mul() -> float:
+	return definition.accel_mul() if definition else 1.0
+
+
+func attr_shooting_impulse_mul() -> float:
+	return definition.shooting_impulse_mul() if definition else 1.0
+
+
+func attr_shooting_accuracy_mul() -> float:
+	return definition.shooting_accuracy_mul() if definition else 1.0
+
+
+func attr_passing_impulse_mul() -> float:
+	return definition.passing_impulse_mul() if definition else 1.0
+
+
+## Snapshot live match fields (Arch §9.3) without mutating the static definition.
+func capture_runtime_state(runtime_id: int = -1) -> PlayerRuntimeState:
+	return PlayerRuntimeState.from_player(self, runtime_id)
 
 
 func drain_stamina(amount: float) -> void:
@@ -2803,6 +2841,8 @@ func set_human_pad(pad: int) -> void:
 
 ## Roster name if set; else role + jersey number (readable from 3/4 cam).
 func display_name() -> String:
+	if definition and not definition.display_name.strip_edges().is_empty():
+		return definition.display_name.strip_edges()
 	var trimmed := roster_name.strip_edges()
 	if not trimmed.is_empty():
 		return trimmed
