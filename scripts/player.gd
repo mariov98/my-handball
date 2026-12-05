@@ -136,6 +136,8 @@ var start_position: Vector3 = Vector3.ZERO
 var start_yaw: float = 0.0
 ## Set by MatchController so AI can chase / shoot.
 var match_ball: Ball = null
+## Shared ActionPipeline (Arch §7) — same validation path as human input.
+var actions: ActionPipeline = null
 var match_frozen: bool = false
 ## True while GK dive impulse is active.
 var diving: bool = false
@@ -454,7 +456,9 @@ func _physics_process(delta: float) -> void:
 		and Input.is_action_just_pressed("jump")
 		and is_on_floor()
 	):
-		_begin_jump_from_input(wish)
+		# Arch §7 / TEC-005: jump intent through shared Context→Validator gate.
+		if _action_gate(ActionRequest.Kind.JUMP, ActionRequest.Source.HUMAN).should_execute():
+			_begin_jump_from_input(wish)
 
 	if not on_bench and not excluded:
 		_tick_stamina(delta, sprinting, wish.length_squared() > 0.04)
@@ -1588,6 +1592,9 @@ func _ai_pass_is_side_outlet(target: Player) -> bool:
 func _ai_try_shoot_at_goal(dist: float, nine_m: bool) -> bool:
 	if match_ball == null or _ai_shoot_cd > 0.0 or fake_active:
 		return false
+	# AI-008 / TEC-011: same ActionValidator path as human shoot.
+	if not _action_gate(ActionRequest.Kind.SHOOT, ActionRequest.Source.AI).should_execute():
+		return false
 	var goal := opponent_goal_point()
 	var me := global_position
 	var from := me + Vector3(0, 1.2, 0)
@@ -1832,6 +1839,13 @@ func _ai_pass_target() -> Player:
 func _ai_try_pass(target: Player) -> bool:
 	if match_ball == null or target == null:
 		return false
+	# AI-008 / TEC-011: same ActionValidator path as human pass.
+	if not _action_gate(
+		ActionRequest.Kind.PASS,
+		ActionRequest.Source.AI,
+		{"target": target}
+	).should_execute():
+		return false
 	var face := face_direction()
 	if try_pass_to(target, match_ball, -1.0, face):
 		_ai_pass_cd = AI_PASS_COOLDOWN
@@ -1839,6 +1853,18 @@ func _ai_try_pass(target: Player) -> bool:
 		_ai_reset_possession_tracking()
 		return true
 	return false
+
+
+## Shared ActionPipeline gate (falls back to a one-shot pipeline if unset).
+func _action_gate(intent: int, source: int, extra: Dictionary = {}) -> ActionResult:
+	var world_extra := extra.duplicate()
+	if actions != null:
+		return actions.evaluate_for_player(
+			intent, self, match_ball, not match_frozen, source, world_extra
+		)
+	return ActionPipeline.gate(
+		intent, self, match_ball, not match_frozen, source, world_extra
+	)
 
 
 ## Reliable catch when a teammate pass is arriving nearby (Area enter can miss at speed).

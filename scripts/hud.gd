@@ -528,6 +528,46 @@ func flash_restart(code: String, team_id: int) -> void:
 	_flash_center(banner_label, "%s — %s" % [title, team], 0.75, 0.35, color)
 
 
+## CTRL-008 lite: Accepted/Rejected/Delayed/Interrupted taxonomy for action pipeline.
+func flash_action_feedback(result: ActionResult) -> void:
+	if result == null or result.request == null:
+		return
+	var kind := ActionRequest.kind_name(result.request.intent_kind)
+	var status := ActionResult.status_name(result.status)
+	var detail := result.reason
+	if detail.is_empty():
+		detail = result.reason_code
+	# Defensive noop (shoot/pass/dribble without ball) — short readable cue.
+	if result.reason_code == "defensive_noop":
+		_flash_center(
+			banner_label,
+			"%s — no ball" % kind.capitalize(),
+			0.45,
+			0.2,
+			COLOR_BANNER_WARN
+		)
+		return
+	var msg := "%s %s" % [kind.capitalize(), status]
+	if not detail.is_empty() and detail != "ok":
+		msg = "%s — %s" % [msg, detail]
+	var color := COLOR_BANNER_WARN
+	var hold := 0.55
+	match result.status:
+		ActionResult.Status.REJECTED:
+			color = COLOR_BANNER_WARN
+			hold = 0.55
+		ActionResult.Status.DELAYED:
+			color = COLOR_BANNER_DEFAULT
+			hold = 0.4
+		ActionResult.Status.INTERRUPTED:
+			color = COLOR_BANNER_TRAVEL
+			hold = 0.55
+		_:
+			color = COLOR_BANNER_DEFAULT
+			hold = 0.35
+	_flash_center(banner_label, msg, hold, 0.22, color)
+
+
 func flash_rule(message: String, code: String = "") -> void:
 	var color := COLOR_BANNER_DEFAULT
 	var hold := 0.85
