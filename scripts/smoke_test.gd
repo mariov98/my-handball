@@ -6417,6 +6417,9 @@ func _ready() -> void:
 		"simulation/match_simulation.gd",
 		"simulation/event_system.gd",
 		"simulation/statistics_system.gd",
+		"simulation/match_state.gd",
+		"simulation/player_registry.gd",
+		"simulation/ball_state.gd",
 		"gameplay/action_pipeline.gd",
 		"gameplay/context_resolver.gd",
 		"gameplay/action_request.gd",
@@ -6462,6 +6465,112 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	print("Smoke folders OK packages=simulation,gameplay,ai,tactics,rules,players")
+
+	# --- MatchPlayState + PlayerRegistry + BallState (SIM-005 / Arch §3 / §11) ---
+	if match_node.play_state == null or not (match_node.play_state is MatchPlayState):
+		push_error("Smoke book: MatchController must own MatchPlayState")
+		get_tree().quit(1)
+		return
+	if match_node.registry == null or not (match_node.registry is PlayerRegistry):
+		push_error("Smoke book: MatchController must own PlayerRegistry")
+		get_tree().quit(1)
+		return
+	if match_node.ball_state == null or not (match_node.ball_state is BallState):
+		push_error("Smoke book: MatchController must own BallState")
+		get_tree().quit(1)
+		return
+	if match_node.registry.home.is_empty() or match_node.registry.away.is_empty():
+		push_error("Smoke book: PlayerRegistry must list Home/Away players")
+		get_tree().quit(1)
+		return
+	if match_node.registry.home != match_node._home_players:
+		push_error("Smoke book: _home_players must forward to PlayerRegistry.home")
+		get_tree().quit(1)
+		return
+	if match_node.registry.away != match_node._away_players:
+		push_error("Smoke book: _away_players must forward to PlayerRegistry.away")
+		get_tree().quit(1)
+		return
+	var on_court_home := match_node.registry.on_court(0)
+	if on_court_home.size() < 7:
+		push_error("Smoke book: Home on-court registry expected 7, got %d" % on_court_home.size())
+		get_tree().quit(1)
+		return
+	var gk0 := match_node.registry.goalkeeper(0)
+	if gk0 == null or not gk0.is_goalkeeper:
+		push_error("Smoke book: PlayerRegistry.goalkeeper(0) missing")
+		get_tree().quit(1)
+		return
+	var rid := match_node.simulation.player_runtime_id(gk0)
+	if match_node.registry.by_runtime_id(rid) != gk0:
+		push_error("Smoke book: PlayerRegistry.by_runtime_id failed")
+		get_tree().quit(1)
+		return
+	# Possession / attack team live on MatchPlayState via forwarded fields.
+	match_node._attack_team_id = 1
+	if match_node.play_state.attack_team_id != 1:
+		push_error("Smoke book: _attack_team_id must forward to MatchPlayState")
+		get_tree().quit(1)
+		return
+	match_node._attack_team_id = 0
+	match_node._seven_m_live = true
+	match_node._seven_m_timer = 1.25
+	match_node._seven_m_award_team = 1
+	if (
+		not match_node.play_state.seven_m_live
+		or absf(match_node.play_state.seven_m_timer - 1.25) > 0.001
+		or match_node.play_state.seven_m_award_team != 1
+	):
+		push_error("Smoke book: seven_m fields must forward to MatchPlayState")
+		get_tree().quit(1)
+		return
+	match_node._clear_seven_m_ready()
+	if match_node.play_state.seven_m_live or match_node._seven_m_live:
+		push_error("Smoke book: clear_seven_m_ready must clear MatchPlayState")
+		get_tree().quit(1)
+		return
+	# BallState facade mirrors Ball.carrier without rewriting physics.
+	match_node.ball_state.bind(ball)
+	var book_of: Player = match_node._first_outfield(match_node._home_players)
+	if book_of == null:
+		push_error("Smoke book: need Home outfielder for BallState check")
+		get_tree().quit(1)
+		return
+	match_node._give_ball_to(book_of)
+	if match_node.ball_state.mode() != BallState.Mode.HELD:
+		push_error("Smoke book: BallState must report Held when carrier set")
+		get_tree().quit(1)
+		return
+	if match_node.ball_state.carrier() != book_of:
+		push_error("Smoke book: BallState.carrier must mirror Ball.carrier")
+		get_tree().quit(1)
+		return
+	if match_node.play_state.possession_carrier != book_of:
+		push_error("Smoke book: MatchPlayState possession must track give_ball_to")
+		get_tree().quit(1)
+		return
+	match_node._clear_possession()
+	if match_node.ball_state.mode() == BallState.Mode.HELD:
+		push_error("Smoke book: BallState must leave Held after clear_possession")
+		get_tree().quit(1)
+		return
+	if match_node.play_state.possession_carrier != null:
+		push_error("Smoke book: MatchPlayState possession refs must clear")
+		get_tree().quit(1)
+		return
+	var snap: Dictionary = match_node.play_state.to_dict(match_node.simulation, match_node.registry)
+	if not snap.has("attack_team_id") or not snap.has("score_home") or not snap.has("exclusions"):
+		push_error("Smoke book: MatchPlayState.to_dict incomplete")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke MatchPlayState+PlayerRegistry+BallState OK home=",
+		match_node.registry.home.size(),
+		" away=",
+		match_node.registry.away.size(),
+		" ball=",
+		match_node.ball_state.mode_label()
+	)
 
 	print("SMOKE_OK")
 	get_tree().quit(0)

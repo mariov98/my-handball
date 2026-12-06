@@ -328,7 +328,7 @@ scenes/actors/    player.tscn, ball.tscn
 scenes/match/     match.tscn (main), camera_rig.tscn
 scenes/ui/        hud.tscn
 scripts/          match_controller, player, ball, craft helpers, camera, HUD (top-level OK)
-  simulation/     MatchSimulation, MatchEventSystem, MatchStatisticsSystem
+  simulation/     MatchSimulation, MatchPlayState, PlayerRegistry, BallState, events, stats
   gameplay/       ActionPipeline (context → request → validator)
   ai/             UtilityEvaluator
   tactics/        Formations, TacticalCoordinator
