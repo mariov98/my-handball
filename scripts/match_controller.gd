@@ -8,6 +8,7 @@ class_name MatchController
 ## Lifecycle/clock/events: match-scoped MatchSimulation (Arch §3 / §10) — not an autoload.
 ## Bookkeeping: MatchPlayState + PlayerRegistry + thin BallState (SIM-005 / Arch §3/§11).
 ## Actions: match-scoped ActionPipeline (Arch §7 / TEC-005) — Input→Context→Validate.
+## Input: match-scoped InputManager feeds ActionPipeline / handlers (Arch §7).
 ## AI: match-scoped TacticalCoordinator stub (Arch §8) — formation/role intentions.
 
 enum AimMode { FACE, MOUSE_COURT }
@@ -63,6 +64,8 @@ var registry: PlayerRegistry
 var ball_state: BallState
 ## Contextual action pipeline (pass/shoot/jump/dribble gate for human + AI).
 var actions: ActionPipeline
+## Remap-aware intent collector — Input Manager → ActionPipeline / handlers.
+var input_manager: InputManager
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
@@ -203,6 +206,7 @@ func _init() -> void:
 	registry = PlayerRegistry.new()
 	ball_state = BallState.new()
 	actions = ActionPipeline.new()
+	input_manager = InputManager.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -221,6 +225,8 @@ func _ready() -> void:
 		ball_state = BallState.new()
 	if actions == null:
 		actions = ActionPipeline.new()
+	if input_manager == null:
+		input_manager = InputManager.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	if not actions.action_evaluated.is_connected(_on_action_evaluated):
@@ -466,150 +472,106 @@ func _setup_block_trace() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Help / remap overlay (Esc or F1 / toggle_help). Works even at MATCH_OVER.
+	# Help / remap overlay stays on MatchController (Esc menu / remaps / hotseat meta).
 	if _help_open:
 		_handle_help_input(event)
 		return
-	if event.is_action_pressed("toggle_help") or (
-		event is InputEventKey
-		and event.pressed
-		and not event.echo
-		and (event as InputEventKey).physical_keycode == KEY_ESCAPE
-	):
-		_open_help_menu()
+	if input_manager == null:
+		input_manager = InputManager.new()
+	# Arch §7: Input Manager → ActionPipeline / existing handlers (thin router).
+	var cmd: InputManager.Command = input_manager.consume(event, _input_manager_context())
+	if cmd.intent == InputManager.Intent.NONE:
+		return
+	_apply_input_command(cmd)
+	if cmd.mark_handled:
 		get_viewport().set_input_as_handled()
-		return
-	if match_state == MatchState.MATCH_OVER:
-		return
-	if event.is_action_pressed("toggle_aim_mode"):
-		aim_mode = AimMode.MOUSE_COURT if aim_mode == AimMode.FACE else AimMode.FACE
-		if hud and hud.has_method("set_aim_mode"):
-			hud.set_aim_mode(_aim_mode_label())
-		get_viewport().set_input_as_handled()
-		return
-	# Phase E: Home shape toggles (1 / D-pad↑ attack, 2 / D-pad↓ defense).
-	if event.is_action_pressed("toggle_attack_shape"):
-		_toggle_home_attack_shape()
-		get_viewport().set_input_as_handled()
-		return
-	if event.is_action_pressed("toggle_defense_shape"):
-		_toggle_home_defense_shape()
-		get_viewport().set_input_as_handled()
-		return
-	# Wave 6 R5.2: reset camera nudge to elevated 3/4 defaults.
-	if event.is_action_pressed("camera_reset"):
-		if camera_rig:
-			camera_rig.reset_nudge()
-		if hud and hud.has_method("flash_rule"):
-			hud.flash_rule("Camera reset", "shape")
-		get_viewport().set_input_as_handled()
-		return
-	# Wave 6 R5.3: optional toggle for wing-shot cinematic.
-	if event.is_action_pressed("toggle_wing_cine"):
-		if camera_rig:
-			camera_rig.wing_cinematic_enabled = not camera_rig.wing_cinematic_enabled
-			if not camera_rig.wing_cinematic_enabled:
-				camera_rig.end_wing_cinematic(true)
-				if camera_rig.has_method("end_jump_shot_slowmo"):
-					camera_rig.end_jump_shot_slowmo(true)
+
+
+## Snapshot for InputManager contextual resolution (Arch §7.1).
+func _input_manager_context() -> Dictionary:
+	return {
+		"match_live": match_state == MatchState.LIVE,
+		"match_over": match_state == MatchState.MATCH_OVER,
+		"has_controlled": controlled_player != null,
+		"has_ball": controlled_player != null and controlled_player.has_ball,
+		"is_gk": controlled_player != null and controlled_player.is_goalkeeper,
+		"charging": _charging,
+	}
+
+
+## Dispatch classified intents. Pass/shoot still gate through ActionPipeline.
+func _apply_input_command(cmd: InputManager.Command) -> void:
+	match cmd.intent:
+		InputManager.Intent.TOGGLE_HELP:
+			_open_help_menu()
+		InputManager.Intent.TOGGLE_AIM_MODE:
+			aim_mode = AimMode.MOUSE_COURT if aim_mode == AimMode.FACE else AimMode.FACE
+			if hud and hud.has_method("set_aim_mode"):
+				hud.set_aim_mode(_aim_mode_label())
+		InputManager.Intent.TOGGLE_ATTACK_SHAPE:
+			_toggle_home_attack_shape()
+		InputManager.Intent.TOGGLE_DEFENSE_SHAPE:
+			_toggle_home_defense_shape()
+		InputManager.Intent.CAMERA_RESET:
+			if camera_rig:
+				camera_rig.reset_nudge()
 			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule(
-					"Spectacle cam %s" % ("ON" if camera_rig.wing_cinematic_enabled else "OFF"),
-					"shape"
-				)
-		get_viewport().set_input_as_handled()
-		return
-	# Phase G: dead-ball substitutions (, cycle bench / . confirm).
-	# Wave 3: D-pad Right / , is pass-fake while LIVE with the ball (else bench cycle).
-	if event.is_action_pressed("cycle_bench"):
-		if (
-			match_state == MatchState.LIVE
-			and controlled_player
-			and controlled_player.has_ball
-			and not controlled_player.is_goalkeeper
-		):
-			_try_fake(FakeMotion.Kind.PASS)
-		else:
+				hud.flash_rule("Camera reset", "shape")
+		InputManager.Intent.TOGGLE_WING_CINE:
+			if camera_rig:
+				camera_rig.wing_cinematic_enabled = not camera_rig.wing_cinematic_enabled
+				if not camera_rig.wing_cinematic_enabled:
+					camera_rig.end_wing_cinematic(true)
+					if camera_rig.has_method("end_jump_shot_slowmo"):
+						camera_rig.end_jump_shot_slowmo(true)
+				if hud and hud.has_method("flash_rule"):
+					hud.flash_rule(
+						"Spectacle cam %s" % ("ON" if camera_rig.wing_cinematic_enabled else "OFF"),
+						"shape"
+					)
+		InputManager.Intent.CYCLE_BENCH:
 			_cycle_bench_select()
-		get_viewport().set_input_as_handled()
-		return
-	if event.is_action_pressed("confirm_sub"):
-		_try_substitution()
-		get_viewport().set_input_as_handled()
-		return
-	if event.is_action_pressed("switch_best"):
-		if match_state == MatchState.LIVE:
-			_switch_to_best()
-		get_viewport().set_input_as_handled()
-		return
-	if event.is_action_pressed("switch_player"):
-		if match_state == MatchState.LIVE:
-			_cycle_teammate()
-		get_viewport().set_input_as_handled()
-		return
-	# Wave 3 fakes — keep ball; cancel charge; never fire shot/pass.
-	# Dive (C/B) on an outfielder with the ball = shot fake (GK still dives in player.gd).
-	if (
-		event.is_action_pressed("dive")
-		and match_state == MatchState.LIVE
-		and controlled_player
-		and controlled_player.has_ball
-		and not controlled_player.is_goalkeeper
-	):
-		_try_fake(FakeMotion.Kind.SHOT)
-		get_viewport().set_input_as_handled()
-		return
-	if match_state == MatchState.LIVE and controlled_player and controlled_player.has_ball:
-		if event.is_action_pressed("fake_shot"):
+		InputManager.Intent.CONFIRM_SUB:
+			_try_substitution()
+		InputManager.Intent.SWITCH_BEST:
+			if match_state == MatchState.LIVE:
+				_switch_to_best()
+		InputManager.Intent.SWITCH_PLAYER:
+			if match_state == MatchState.LIVE:
+				_cycle_teammate()
+		InputManager.Intent.FAKE_SHOT:
 			_try_fake(FakeMotion.Kind.SHOT)
-			get_viewport().set_input_as_handled()
-			return
-		if event.is_action_pressed("fake_pass"):
+		InputManager.Intent.FAKE_PASS:
 			_try_fake(FakeMotion.Kind.PASS)
-			get_viewport().set_input_as_handled()
-			return
-		if event.is_action_pressed("fake_jab"):
+		InputManager.Intent.FAKE_JAB:
 			_try_fake(FakeMotion.Kind.JAB)
-			get_viewport().set_input_as_handled()
-			return
-	# Pass first so RMB/G/RB never starts or finishes a shoot-charge.
-	# Arch §7: pass intent → Context Resolver → Validator before craft.
-	if event.is_action_pressed("pass_ball") and match_state == MatchState.LIVE:
-		var pass_gate := _gate_action(ActionRequest.Kind.PASS, controlled_player)
-		if pass_gate == null or not pass_gate.should_execute():
-			get_viewport().set_input_as_handled()
-			return
-		_end_controlled_dribble()
-		_try_pass()
-		get_viewport().set_input_as_handled()
-		return
-	# Phase 3: hold shoot to charge, release to fire. Tap still works (min power).
-	if event.is_action_pressed("shoot") and match_state == MatchState.LIVE:
-		if _pass_suppress_shoot:
-			get_viewport().set_input_as_handled()
-			return
-		var shoot_gate := _gate_action(ActionRequest.Kind.SHOOT, controlled_player)
-		if shoot_gate == null or not shoot_gate.should_execute():
-			get_viewport().set_input_as_handled()
-			return
-		_charging = true
-		_charge_held_s = 0.0
-		_clear_shoot_goal_aim()
-		get_viewport().set_input_as_handled()
-		return
-	if event.is_action_released("shoot"):
-		_pass_suppress_shoot = false
-		if _charging:
-			if controlled_player and controlled_player.is_faking():
-				_cancel_charge()
-			else:
-				_release_charged_shot()
-			get_viewport().set_input_as_handled()
-		return
-	# Relative mouse aim on the goal while charging (does not consume shoot release).
-	if event is InputEventMouseMotion and _charging and match_state == MatchState.LIVE:
-		var motion := event as InputEventMouseMotion
-		_shoot_aim_mouse_delta += motion.relative
+		InputManager.Intent.PASS:
+			# Pass first so RMB/G/RB never starts or finishes a shoot-charge.
+			var pass_gate := _gate_action(ActionRequest.Kind.PASS, controlled_player)
+			if pass_gate == null or not pass_gate.should_execute():
+				return
+			_end_controlled_dribble()
+			_try_pass()
+		InputManager.Intent.SHOOT_PRESS:
+			if _pass_suppress_shoot:
+				return
+			var shoot_gate := _gate_action(ActionRequest.Kind.SHOOT, controlled_player)
+			if shoot_gate == null or not shoot_gate.should_execute():
+				return
+			_charging = true
+			_charge_held_s = 0.0
+			_clear_shoot_goal_aim()
+		InputManager.Intent.SHOOT_RELEASE:
+			_pass_suppress_shoot = false
+			if _charging:
+				if controlled_player and controlled_player.is_faking():
+					_cancel_charge()
+				else:
+					_release_charged_shot()
+		InputManager.Intent.SHOOT_AIM_MOUSE:
+			_shoot_aim_mouse_delta += cmd.mouse_delta
+		_:
+			pass
 
 
 func _physics_process(delta: float) -> void:
@@ -699,12 +661,16 @@ func _update_dribble_input() -> void:
 	if p == null or ball == null:
 		_end_controlled_dribble()
 		return
-	var want := Input.is_action_pressed("dribble")
+	var want := input_manager.dribble_held() if input_manager else Input.is_action_pressed("dribble")
 	if want:
 		# Gate start attempts (possession / GK / fake / charge → reject or noop).
 		# Edge-trigger feedback when holding without possession so banners don't spam.
 		if not p.dribbling:
-			var edge := Input.is_action_just_pressed("dribble")
+			var edge := (
+				input_manager.dribble_just_pressed()
+				if input_manager
+				else Input.is_action_just_pressed("dribble")
+			)
 			var may_start := p.has_ball and not p.is_goalkeeper and ball.carrier == p
 			if may_start or edge:
 				var drib_gate := _gate_action(ActionRequest.Kind.DRIBBLE, p)
@@ -1302,8 +1268,12 @@ func _try_pass() -> void:
 	# Phase D: pass act can still draw a contact foul near 6–9 m (FT, not 7 m).
 	if rules.probe_pass_act_contact(ball, _all_players()):
 		return
-	var lob_held := Input.is_action_pressed("lob")
-	var bounce_held := Input.is_action_pressed("bounce_pass")
+	var lob_held := input_manager.lob_held() if input_manager else Input.is_action_pressed("lob")
+	var bounce_held := (
+		input_manager.bounce_pass_held()
+		if input_manager
+		else Input.is_action_pressed("bounce_pass")
+	)
 	var pass_type := PassCraft.resolve_pass_type(lob_held, bounce_held)
 	var aim_hint := _compute_aim(pass_type == PassCraft.PassType.LOB)
 	aim_hint.y = 0.0
