@@ -6620,6 +6620,105 @@ func _ready() -> void:
 		return
 	print("Smoke app shell OK main_scene=main SceneManager=autoload")
 
+	# --- Input Manager (Arch §7): collects intents that feed ActionPipeline ---
+	if match_node.input_manager == null or not (match_node.input_manager is InputManager):
+		push_error("Smoke input: MatchController must own an InputManager")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/gameplay/input_manager.gd"):
+		push_error("Smoke input: missing scripts/gameplay/input_manager.gd")
+		get_tree().quit(1)
+		return
+	var im: InputManager = match_node.input_manager
+	var live_ctx := {
+		"match_live": true,
+		"match_over": false,
+		"has_controlled": true,
+		"has_ball": true,
+		"is_gk": false,
+		"charging": false,
+	}
+	var pass_ev := InputEventAction.new()
+	pass_ev.action = "pass_ball"
+	pass_ev.pressed = true
+	var pass_cmd: InputManager.Command = im.consume(pass_ev, live_ctx)
+	if pass_cmd.intent != InputManager.Intent.PASS or not pass_cmd.mark_handled:
+		push_error("Smoke input: pass_ball must classify as PASS (handled)")
+		get_tree().quit(1)
+		return
+	var shoot_ev := InputEventAction.new()
+	shoot_ev.action = "shoot"
+	shoot_ev.pressed = true
+	var shoot_cmd: InputManager.Command = im.consume(shoot_ev, live_ctx)
+	if shoot_cmd.intent != InputManager.Intent.SHOOT_PRESS:
+		push_error("Smoke input: shoot press must classify as SHOOT_PRESS")
+		get_tree().quit(1)
+		return
+	# Contextual: cycle_bench with ball → FAKE_PASS; without → CYCLE_BENCH.
+	var bench_ev := InputEventAction.new()
+	bench_ev.action = "cycle_bench"
+	bench_ev.pressed = true
+	var fake_cmd: InputManager.Command = im.consume(bench_ev, live_ctx)
+	if fake_cmd.intent != InputManager.Intent.FAKE_PASS:
+		push_error("Smoke input: cycle_bench with ball must be FAKE_PASS")
+		get_tree().quit(1)
+		return
+	var no_ball_ctx := live_ctx.duplicate()
+	no_ball_ctx["has_ball"] = false
+	var cycle_cmd: InputManager.Command = im.consume(bench_ev, no_ball_ctx)
+	if cycle_cmd.intent != InputManager.Intent.CYCLE_BENCH:
+		push_error("Smoke input: cycle_bench without ball must be CYCLE_BENCH")
+		get_tree().quit(1)
+		return
+	# Shoot-cam mouse aim while charging must not mark handled.
+	var charge_ctx := live_ctx.duplicate()
+	charge_ctx["charging"] = true
+	var motion := InputEventMouseMotion.new()
+	motion.relative = Vector2(3.0, -2.0)
+	var aim_cmd: InputManager.Command = im.consume(motion, charge_ctx)
+	if (
+		aim_cmd.intent != InputManager.Intent.SHOOT_AIM_MOUSE
+		or aim_cmd.mark_handled
+		or aim_cmd.mouse_delta != Vector2(3.0, -2.0)
+	):
+		push_error("Smoke input: charging mouse motion must be SHOOT_AIM_MOUSE unhandled")
+		get_tree().quit(1)
+		return
+	# MATCH_OVER blocks gameplay intents but Esc/help still works.
+	var over_ctx := {"match_live": false, "match_over": true, "charging": false}
+	var blocked: InputManager.Command = im.consume(pass_ev, over_ctx)
+	if blocked.intent != InputManager.Intent.NONE:
+		push_error("Smoke input: MATCH_OVER must ignore pass intents")
+		get_tree().quit(1)
+		return
+	var help_ev := InputEventAction.new()
+	help_ev.action = "toggle_help"
+	help_ev.pressed = true
+	var help_cmd: InputManager.Command = im.consume(help_ev, over_ctx)
+	if help_cmd.intent != InputManager.Intent.TOGGLE_HELP:
+		push_error("Smoke input: toggle_help must work at MATCH_OVER")
+		get_tree().quit(1)
+		return
+	# Thin router still present; ActionPipeline still owned for pass/shoot gates.
+	if not match_node.has_method("_apply_input_command"):
+		push_error("Smoke input: MatchController must dispatch via _apply_input_command")
+		get_tree().quit(1)
+		return
+	if match_node.actions == null:
+		push_error("Smoke input: ActionPipeline must still be owned after Input Manager extract")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke InputManager OK pass=",
+		InputManager.intent_name(pass_cmd.intent),
+		" fake_or_cycle=",
+		InputManager.intent_name(fake_cmd.intent),
+		"/",
+		InputManager.intent_name(cycle_cmd.intent),
+		" aim_delta=",
+		aim_cmd.mouse_delta
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
