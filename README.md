@@ -334,7 +334,7 @@ scripts/          match_controller, player, ball, craft helpers, camera, HUD, ma
   gameplay/       InputManager + ActionPipeline (input → context → request → validator)
   ai/             UtilityEvaluator
   tactics/        Formations, TacticalCoordinator
-  rules/          HandballRules, MatchRulesOwnership, WallCue (3 m wall)
+  rules/          HandballRules, MatchRulesOwnership, WallCue, ExclusionBookkeeping, SetPieceRestart
   players/        PlayerDefinition, PlayerRuntimeState
 resources/        players sample .tres; materials / physics (reserved)
 ```

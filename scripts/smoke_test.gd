@@ -6783,6 +6783,93 @@ func _ready() -> void:
 		Formations.WALL_GAP_M
 	)
 
+	# --- ExclusionBookkeeping + SetPieceRestart (Arch §14 peel) ---
+	if not ResourceLoader.exists("res://scripts/rules/exclusion_bookkeeping.gd"):
+		push_error("Smoke excl peel: missing scripts/rules/exclusion_bookkeeping.gd")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/rules/set_piece_restart.gd"):
+		push_error("Smoke excl peel: missing scripts/rules/set_piece_restart.gd")
+		get_tree().quit(1)
+		return
+	if match_node.exclusions == null or not (match_node.exclusions is ExclusionBookkeeping):
+		push_error("Smoke excl peel: MatchController must own ExclusionBookkeeping")
+		get_tree().quit(1)
+		return
+	# Park/return geometry must match prior MC path.
+	var peel_excl: Player = match_node._first_outfield(match_node._away_players)
+	if peel_excl == null:
+		push_error("Smoke excl peel: need Away outfielder")
+		get_tree().quit(1)
+		return
+	peel_excl.excluded = false
+	peel_excl.disqualified = false
+	peel_excl.exclusion_remaining = 0.0
+	var park_expect := Court.bench_marker(
+		peel_excl.team_id, 2 + maxi(0, peel_excl.player_index % 4)
+	)
+	if not match_node.exclusions.begin(peel_excl, 4.0):
+		push_error("Smoke excl peel: ExclusionBookkeeping.begin failed")
+		get_tree().quit(1)
+		return
+	if not peel_excl.excluded or absf(peel_excl.exclusion_remaining - 4.0) > 0.01:
+		push_error("Smoke excl peel: begin must set excluded + remaining")
+		get_tree().quit(1)
+		return
+	if peel_excl.global_position.distance_to(park_expect) > 0.05:
+		push_error("Smoke excl peel: park marker mismatch")
+		get_tree().quit(1)
+		return
+	peel_excl.exclusion_remaining = 0.05
+	var peel_returned: Array = match_node.exclusions.tick(0.1, [peel_excl])
+	if peel_returned.size() != 1 or peel_excl.excluded:
+		push_error("Smoke excl peel: tick must end exclusion and return player")
+		get_tree().quit(1)
+		return
+	var ret_expect := match_node.exclusions.return_slot(peel_excl)
+	if peel_excl.global_position.distance_to(ret_expect) > 0.05:
+		push_error("Smoke excl peel: return slot mismatch after end")
+		get_tree().quit(1)
+		return
+	# Set-piece routing helpers (taker yaw + place) must match Formations codes.
+	var yaw_ft := SetPieceRestart.taker_face_yaw("traveling", 1, Vector3(4.0, 0.0, -8.0))
+	var yaw_ref := Formations.free_throw_taker_yaw(1, Vector3(4.0, 0.0, -8.0))
+	if absf(yaw_ft - yaw_ref) > 0.001:
+		push_error("Smoke set-piece peel: free-throw taker yaw mismatch")
+		get_tree().quit(1)
+		return
+	if not SetPieceRestart.prefers_goalkeeper_taker("goal_throw"):
+		push_error("Smoke set-piece peel: goal_throw should prefer GK taker")
+		get_tree().quit(1)
+		return
+	if SetPieceRestart.prefers_goalkeeper_taker("seven_m"):
+		push_error("Smoke set-piece peel: seven_m should not prefer GK taker")
+		get_tree().quit(1)
+		return
+	var peel_taker: Player = match_node._first_outfield(match_node._home_players)
+	if peel_taker == null:
+		push_error("Smoke set-piece peel: need Home outfielder taker")
+		get_tree().quit(1)
+		return
+	var peel_spot2 := Vector3(0.0, 0.0, 9.0)
+	match_node._place_set_piece("traveling", 0, peel_spot2, peel_taker)
+	var place_expect := Formations.set_piece_slot(
+		peel_taker, "traveling", 0, peel_spot2, peel_taker
+	)
+	if peel_taker.global_position.distance_to(place_expect) > 0.35:
+		push_error(
+			"Smoke set-piece peel: _place_set_piece must route through SetPieceRestart (%s vs %s)"
+			% [peel_taker.global_position, place_expect]
+		)
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke ExclusionBookkeeping+SetPieceRestart OK park=",
+		park_expect,
+		" yaw_ft=",
+		yaw_ft
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
