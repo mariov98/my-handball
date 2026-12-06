@@ -12,7 +12,7 @@ Desktop handball prototype built with **Godot 4.3** (GDScript). Phases **0–5**
 
 1. Install Godot 4.3 (or newer 4.x).
 2. Launch Godot → **Import** → select `project.godot` in this folder → **Import & Edit**.
-3. Press **F5** (or the Play button). The main scene is `scenes/match/match.tscn`.
+3. Press **F5** (or the Play button). The main scene is `scenes/main/main.tscn` (Play Match loads `scenes/match/match.tscn`).
 
 If Godot asks to upgrade the project on a newer 4.x, accept and re-run.
 
@@ -109,7 +109,7 @@ If Godot asks to upgrade the project on a newer 4.x, accept and re-run.
 | **Subs** | Dead-ball only: **,** cycle bench · **.** confirm. OF↔OF or GK↔reserve GK. Bench pick shows stamina %. |
 | **Shapes** | Wide/Crash and Flat/OneUp still work — now with real backs + line player. |
 | **Help / remap** | **Esc** / **F1** opens help + remappable keys (saved to `user://input_remap.cfg`). |
-| **Meta lite** | Esc menu: **M** season/friendly/training · **T** shoot drill · **H** local hotseat · **K** kit pack. |
+| **Meta lite** | Esc menu: **M** season/friendly/training · **T** shoot drill · **H** local hotseat · **K** kit pack · **B** back to main menu. |
 
 ### Intentional simplifications (Phase G)
 
@@ -325,9 +325,11 @@ Defaults are short for feel-testing. In the Match scene inspector (or in `script
 ```
 scenes/court/     court.tscn
 scenes/actors/    player.tscn, ball.tscn
-scenes/match/     match.tscn (main), camera_rig.tscn
+scenes/main/      main.tscn (run/main_scene — Play Match / Training / Quit)
+scenes/match/     match.tscn, camera_rig.tscn
 scenes/ui/        hud.tscn
-scripts/          match_controller, player, ball, craft helpers, camera, HUD (top-level OK)
+scripts/          match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
+  scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
   simulation/     MatchSimulation, MatchPlayState, PlayerRegistry, BallState, events, stats
   gameplay/       ActionPipeline (context → request → validator)
   ai/             UtilityEvaluator

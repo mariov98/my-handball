@@ -299,6 +299,10 @@ func _ready() -> void:
 		sn.set_script(shot)
 		add_child(sn)
 		return
+	# Menu → Training: same drill as Esc → T (after roster exists).
+	if SceneManager.consume_pending_training():
+		_start_training_drill()
+		return
 	# Normal play: opening kickoff (home).
 	await _run_kickoff(0, "Kickoff")
 
@@ -2742,6 +2746,7 @@ func _help_overlay_text() -> String:
 	lines.append("★★ PASS = %s  (instant; cancels shoot charge; never fires a shot)" % pass_keys)
 	lines.append("   Bounce pass: hold B / D-pad Left + PASS · Lob pass: hold F / LT + PASS")
 	lines.append("M cycle mode · H hotseat · K kit pack · T start training drill")
+	lines.append("B back to main menu (unloads match)")
 	lines.append("↑↓ select action · Enter rebind · R reset selected key")
 	lines.append("--- Remap list ---")
 	var i := 0
@@ -2808,6 +2813,11 @@ func _handle_help_input(event: InputEvent) -> void:
 	elif code == KEY_T:
 		_close_help_menu()
 		_start_training_drill()
+		get_viewport().set_input_as_handled()
+		return
+	elif code == KEY_B:
+		_close_help_menu()
+		SceneManager.go_to_main()
 		get_viewport().set_input_as_handled()
 		return
 	if hud and hud.has_method("set_help_overlay"):
