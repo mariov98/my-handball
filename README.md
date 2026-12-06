@@ -327,9 +327,14 @@ scenes/court/     court.tscn
 scenes/actors/    player.tscn, ball.tscn
 scenes/match/     match.tscn (main), camera_rig.tscn
 scenes/ui/        hud.tscn
-scripts/          player, ball, ball_trail, court, camera_rig, goal_area, match_controller,
-                  handball_rules, shot_craft, pass_craft, block_trace, formations, hud
-resources/        materials / physics (reserved)
+scripts/          match_controller, player, ball, craft helpers, camera, HUD (top-level OK)
+  simulation/     MatchSimulation, MatchEventSystem, MatchStatisticsSystem
+  gameplay/       ActionPipeline (context → request → validator)
+  ai/             UtilityEvaluator
+  tactics/        Formations, TacticalCoordinator
+  rules/          HandballRules
+  players/        PlayerDefinition, PlayerRuntimeState
+resources/        players sample .tres; materials / physics (reserved)
 ```
 
 ## Manual test checklist
