@@ -11,7 +11,8 @@ class_name MatchController
 ## Input: match-scoped InputManager feeds ActionPipeline / handlers (Arch §7).
 ## Rules: MatchRulesOwnership + WallCue (Arch §14) — HandballRules tick + 3 m wall cue.
 ## Exclusions / set-piece: ExclusionBookkeeping + SetPieceRestart (Arch §14 peel).
-## AI: match-scoped TacticalCoordinator stub (Arch §8) — formation/role intentions.
+## Craft: CraftRouting wires PassCraft / ShotCraft / ThrowMotion (Arch §7 peel).
+## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
 enum AimMode { FACE, MOUSE_COURT }
 ## Mirrors MatchSimulation.MatchState for smoke / callers (same ordinal values).
@@ -79,6 +80,8 @@ var rules: HandballRules:
 			rules_ownership.rules = value
 ## Phase D exclusion park/return + red-card DQ bookkeeping (Arch §14).
 var exclusions: ExclusionBookkeeping
+## Pass/shoot craft routing — PassCraft / ShotCraft / ThrowMotion wiring (Arch §7).
+var craft: CraftRouting
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
@@ -161,8 +164,13 @@ var _shoot_goal_aim: Vector3 = Vector3.ZERO
 var _shoot_goal_aim_active: bool = false
 ## Accumulated mouse motion while charging (applied in physics; does not affect shoot release).
 var _shoot_aim_mouse_delta: Vector2 = Vector2.ZERO
-## Pass soft-lock: stick to last good teammate while they stay roughly in the aim cone.
-var _pass_soft_lock: Player = null
+## Pass soft-lock forwarded to CraftRouting (smoke / callers keep `_pass_soft_lock`).
+var _pass_soft_lock: Player:
+	get:
+		return craft.soft_lock if craft else null
+	set(value):
+		if craft:
+			craft.soft_lock = value
 var _block_trace: BlockTrace
 ## Wave 4: live 7 m ready window (taker must shoot before limit) — on MatchPlayState.
 var _seven_m_live: bool:
@@ -214,6 +222,7 @@ func _init() -> void:
 	input_manager = InputManager.new()
 	rules_ownership = MatchRulesOwnership.new()
 	exclusions = ExclusionBookkeeping.new()
+	craft = CraftRouting.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -239,6 +248,8 @@ func _ready() -> void:
 	if exclusions == null:
 		exclusions = ExclusionBookkeeping.new()
 	exclusions.duration_seconds = exclusion_seconds
+	if craft == null:
+		craft = CraftRouting.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	if not actions.action_evaluated.is_connected(_on_action_evaluated):
@@ -422,34 +433,30 @@ func _sandbox_roster_name(team_id: int, idx: int, is_gk: bool) -> String:
 func _configure_ai() -> void:
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
-	for p in _home_players:
-		p.match_ball = ball
-		p.actions = actions
-		p.tactics = tactics
-		# Phase 4/G: uncontrolled on-court home teammates hold formation slots.
-		p.ai_enabled = (not p.excluded) and (not p.on_bench) and p != controlled_player
-	for p in _away_players:
-		p.match_ball = ball
-		p.actions = actions
-		p.tactics = tactics
-		p.ai_enabled = (
-			(not p.excluded)
-			and (not p.on_bench)
-			and p != away_controlled_player
-		)
+	# AI enable / ball / actions / tactics wiring lives on AiConfigure (Arch §8 peel).
+	AiConfigure.configure(
+		_home_players,
+		_away_players,
+		ball,
+		actions,
+		tactics,
+		controlled_player,
+		away_controlled_player
+	)
 
 
 func _refresh_home_ai() -> void:
-	for p in _home_players:
-		p.ai_enabled = (not p.excluded) and (not p.on_bench) and p != controlled_player
-		p.match_ball = ball
-		p.actions = actions
-		p.tactics = tactics
-	# Hotseat Away stays human (P2) — never re-enable their AI from Home refresh.
-	if away_controlled_player and MetaMode.hotseat_enabled:
-		away_controlled_player.ai_enabled = false
-		if away_controlled_player.has_method("set_human_pad"):
-			away_controlled_player.set_human_pad(2)
+	if tactics == null:
+		tactics = TacticalCoordinator.new()
+	AiConfigure.refresh_home(
+		_home_players,
+		ball,
+		actions,
+		tactics,
+		controlled_player,
+		away_controlled_player,
+		MetaMode.hotseat_enabled
+	)
 
 
 func _wire_rules() -> void:
@@ -1149,66 +1156,23 @@ func _try_shoot_charged(held_s: float) -> void:
 			hud.set_shot_status(0.0, false, "", false)
 		_end_shoot_cam_presentation(0.0)
 		return
-	var charge := ShotCraft.charge_01(held_s)
 	var lob := Input.is_action_pressed("lob")
-	var aim := _compute_aim(lob)
-	var wing := ThrowMotion.is_wing_finish_context(controlled_player)
-	# Goal-plane aim (stick/mouse while charging) already encodes wing seed; don't re-warp.
-	if wing and not _shoot_goal_aim_active:
-		aim = ThrowMotion.wing_aim_assist(controlled_player, aim)
-	var from := controlled_player.global_position + Vector3(0, 1.2, 0)
-	# Soft goal-mouth assist — stronger with charge / shoot-cam crosshair (playtest: less sideways/over).
-	if not lob:
-		aim = ShotCraft.goal_mouth_assist(
-			from,
-			aim,
-			controlled_player.team_id,
-			charge,
-			_shoot_goal_aim_active
-		)
-	var jump_q := ShotCraft.jump_shot_quality(controlled_player)
-	var impulse := ShotCraft.impulse_for_charge(charge, lob)
-	var timed := ShotCraft.apply_jump_timing(aim, impulse, jump_q)
-	aim = timed["aim"]
-	impulse = timed["impulse"]
-	# Phase F: timed sweet window stacks a small bonus on top of height sweet.
-	if controlled_player.jump_shot_active:
-		impulse = ShotCraft.apply_window_bonus(impulse, jump_q, controlled_player.jump_shot_air_s)
-	# Phase G: low stamina softens accuracy (lateral scatter) and impulse slightly.
-	# PLY-002: definition shooting/composure also nudge scatter (impulse scales in try_shoot).
-	var acc := controlled_player.stamina_accuracy_mul()
-	acc *= controlled_player.attr_shooting_accuracy_mul()
-	if acc < 0.98:
-		var scatter := (1.0 - acc) * 0.12
-		aim += Vector3(
-			randf_range(-scatter, scatter),
-			randf_range(-scatter * 0.18, scatter * 0.12),
-			randf_range(-scatter * 0.35, scatter * 0.35)
-		)
-		aim = aim.normalized()
-		impulse *= lerpf(0.88, 1.0, acc)
-	# Re-pull mildly after scatter so charged / crosshair shots stay skillful-but-fair.
-	if not lob and charge >= 0.35:
-		aim = ShotCraft.goal_mouth_assist(
-			from,
-			aim,
-			controlled_player.team_id,
-			charge * 0.55,
-			_shoot_goal_aim_active
-		)
-	var up := ShotCraft.release_up_bias(lob, _shoot_goal_aim_active, jump_q)
-	var meta := {
-		"charge": charge,
-		"lob": lob,
-		"jump_quality": jump_q,
-		"impulse": impulse,
-		"jump_shot": controlled_player.jump_shot_active,
-		"jump_air_s": controlled_player.jump_shot_air_s,
-		"jump_phase": controlled_player.jump_shot_phase,
-		"stamina": controlled_player.stamina_01(),
-		"wing_shot": wing,
-		"goal_assist": not lob,
-	}
+	var aim_base := _compute_aim(lob)
+	# Craft math (ShotCraft / ThrowMotion / stamina scatter) lives on CraftRouting.
+	var built := CraftRouting.build_charged_shot(
+		controlled_player,
+		held_s,
+		lob,
+		aim_base,
+		_shoot_goal_aim_active
+	)
+	var aim: Vector3 = built["aim"]
+	var impulse: float = built["impulse"]
+	var up: float = built["up"]
+	var meta: Dictionary = built["meta"]
+	var wing: bool = built["wing"]
+	var jump_q: int = built["jump_q"]
+	var from: Vector3 = built["from"]
 	var was_jump_shot := bool(meta.get("jump_shot", false)) or jump_q >= 0
 	if controlled_player.try_shoot(aim, impulse, ball, up, meta):
 		_spawn_shot_trace(from, aim, lob, jump_q)
@@ -1304,18 +1268,9 @@ func _try_pass() -> void:
 		return
 	_pass_soft_lock = null
 	# No open mate in cone — soft toss along aim so the action never feels dead.
-	var toss := aim_hint.normalized()
-	var loft := PassCraft.LOFT_MIN + 0.04
-	match pass_type:
-		PassCraft.PassType.LOB:
-			toss.y = 0.35
-			loft = PassCraft.LOB_LOFT_MIN
-		PassCraft.PassType.BOUNCE:
-			toss.y = -0.35
-			loft = 0.0
-		_:
-			toss.y = 0.12
-	toss = toss.normalized()
+	var empty := CraftRouting.empty_cone_toss(aim_hint, pass_type)
+	var toss: Vector3 = empty["toss"]
+	var loft: float = empty["loft"]
 	controlled_player.try_shoot(
 		toss,
 		PASS_IMPULSE_MIN + 0.5,
@@ -1326,28 +1281,10 @@ func _try_pass() -> void:
 
 
 func _best_pass_target(passer: Player, aim_hint: Vector3 = Vector3.ZERO) -> Player:
-	if passer == null:
-		return null
-	var roster := _on_court_players(passer.team_id)
-	var aim := aim_hint
-	if aim.length_squared() < 0.01:
-		aim = passer.face_direction()
-	# Soft-lock only sticks while still roughly in the wider cone.
-	var lock: Player = _pass_soft_lock
-	if lock != null:
-		if (
-			lock.team_id != passer.team_id
-			or lock.on_bench
-			or lock.excluded
-			or lock.match_frozen
-			or lock == passer
-		):
-			lock = null
-			_pass_soft_lock = null
-	var best := PassCraft.best_in_cone(passer, roster, aim, passer.team_id, lock)
-	if best != null:
-		_pass_soft_lock = best as Player
-	return best as Player
+	if craft == null:
+		craft = CraftRouting.new()
+	# Soft-lock + PassCraft.best_in_cone live on CraftRouting.
+	return craft.best_pass_target(passer, _on_court_players(passer.team_id), aim_hint)
 
 
 func _compute_aim(lob: bool = false) -> Vector3:
@@ -1583,20 +1520,11 @@ func _seed_shoot_goal_aim() -> Vector3:
 	_shoot_goal_aim_active = false
 	var aim := _compute_aim(lob)
 	_shoot_goal_aim_active = was_active
-	if ThrowMotion.is_wing_finish_context(controlled_player):
-		aim = ThrowMotion.wing_aim_assist(controlled_player, aim)
 	var from := controlled_player.head_world_position()
-	# Soft mouth assist before projecting so the crosshair starts near a scorable spot.
-	if not lob:
-		aim = ShotCraft.goal_mouth_assist(from, aim, controlled_player.team_id, 0.55, true)
+	# Wing + mouth assists before projecting (CraftRouting; same as prior MC path).
+	aim = CraftRouting.seed_goal_aim_direction(controlled_player, aim, from, lob)
 	_shoot_goal_aim = aim_point_on_goal_plane(from, aim, controlled_player.team_id)
-	# Bias seed toward mid-mouth height so first-frame aim isn't already over the bar.
-	if not lob:
-		_shoot_goal_aim.y = clampf(
-			lerpf(_shoot_goal_aim.y, ShotCraft.MOUTH_Y_CENTER, 0.55),
-			0.18,
-			ShotCraft.MOUTH_Y_MAX
-		)
+	_shoot_goal_aim = CraftRouting.bias_seed_mouth_height(_shoot_goal_aim, lob)
 	_shoot_goal_aim_active = true
 	_shoot_aim_mouse_delta = Vector2.ZERO
 	return _shoot_goal_aim
