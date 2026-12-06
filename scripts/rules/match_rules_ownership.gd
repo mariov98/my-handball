@@ -2,7 +2,8 @@ extends RefCounted
 class_name MatchRulesOwnership
 
 ## Owns HandballRules + WallCue bookkeeping peeled from MatchController (Arch §14).
-## MatchController remains scene owner for restarts, exclusions, craft, and input.
+## Exclusion park/return → ExclusionBookkeeping; set-piece routing → SetPieceRestart.
+## MatchController remains scene owner for async restart orchestration, craft, input.
 ## Extract + delegate only — zero feel change.
 
 var rules: HandballRules
