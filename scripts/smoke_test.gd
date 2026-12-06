@@ -6322,6 +6322,96 @@ func _ready() -> void:
 		player.actions == match_node.actions
 	)
 
+	# --- Utility AI foundation (Arch §8 / AI-001–003 / TEC-006–007) ---
+	if match_node.tactics == null or not (match_node.tactics is TacticalCoordinator):
+		push_error("Smoke utility AI: MatchController must own a TacticalCoordinator")
+		get_tree().quit(1)
+		return
+	# Formations still feed intentions — Away shape suggest matches legacy score/clock picks.
+	var shape_pick := TacticalCoordinator.suggest_away_shapes(-2, 0.15, 2, 2)
+	if int(shape_pick.get("defense_shape", -1)) != Formations.DefenseShape.ONE_UP:
+		push_error("Smoke utility AI: Away losing late/down-2+ must suggest 5-1 (OneUp)")
+		get_tree().quit(1)
+		return
+	match_node.tactics.sync_from_match(
+		Formations.AttackShape.WIDE,
+		Formations.DefenseShape.FLAT,
+		int(shape_pick["attack_shape"]),
+		int(shape_pick["defense_shape"])
+	)
+	var util_away: Player = null
+	for p in match_node._away_players:
+		if p != null and not p.is_goalkeeper and not p.on_bench:
+			util_away = p
+			break
+	if util_away == null:
+		push_error("Smoke utility AI: need an Away outfield player")
+		get_tree().quit(1)
+		return
+	if util_away.tactics != match_node.tactics:
+		push_error("Smoke utility AI: players must share MatchController.tactics")
+		get_tree().quit(1)
+		return
+	util_away._ai_refresh_intention(util_away)
+	if str(util_away.last_tactical_intention.get("intent", "")) != "carrier":
+		push_error("Smoke utility AI: carrier intention must be 'carrier'")
+		get_tree().quit(1)
+		return
+	# Open crease look → SHOOT should win (Utility + ActionPipeline still required to execute).
+	var util_ctx := UtilityEvaluator.carrier_context(
+		util_away, 7.0, false, 0.8, null, false, false, false, false, false, true, true, false, false, 0.0, 0.0
+	)
+	var util_pick := UtilityEvaluator.pick_carrier_action(util_ctx)
+	if not util_pick.get("ok", false) or int(util_pick.get("kind", -1)) != UtilityEvaluator.Candidate.SHOOT:
+		push_error("Smoke utility AI: open crease must prefer SHOOT")
+		get_tree().quit(1)
+		return
+	# Pressure + forward outlet → PASS.
+	var util_mate: Player = null
+	for p in match_node._away_players:
+		if p != null and p != util_away and not p.is_goalkeeper and not p.on_bench:
+			util_mate = p
+			break
+	var pass_ctx := UtilityEvaluator.carrier_context(
+		util_away, 14.0, true, 0.2, util_mate, true, false, false, true, false, false, false, false, false, 0.0, 0.0
+	)
+	pass_ctx["pass_openness"] = 0.75
+	var pass_pick := UtilityEvaluator.pick_carrier_action(pass_ctx)
+	if not pass_pick.get("ok", false) or int(pass_pick.get("kind", -1)) != UtilityEvaluator.Candidate.PASS:
+		push_error("Smoke utility AI: pressure + forward outlet must prefer PASS")
+		get_tree().quit(1)
+		return
+	# MARK scores when a mark exists.
+	var mark_pick := UtilityEvaluator.pick_mark_action(
+		UtilityEvaluator.mark_context(true, 2.5, true, true)
+	)
+	if not mark_pick.get("ok", false) or int(mark_pick.get("kind", -1)) != UtilityEvaluator.Candidate.MARK:
+		push_error("Smoke utility AI: close carrier mark must prefer MARK")
+		get_tree().quit(1)
+		return
+	# Empty / bad context falls back safely (ok=false).
+	var bad_pick := UtilityEvaluator.pick_carrier_action({})
+	if bad_pick.get("ok", true):
+		push_error("Smoke utility AI: empty context must not claim ok")
+		get_tree().quit(1)
+		return
+	# Formations helpers still present (not deleted by coordinator).
+	var _slot_probe := Formations.attack_slot(util_away, Vector3.ZERO)
+	if not (_slot_probe is Vector3):
+		push_error("Smoke utility AI: Formations.attack_slot must remain")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke utility AI OK shoot=",
+		UtilityEvaluator.candidate_name(int(util_pick["kind"])),
+		" pass=",
+		UtilityEvaluator.candidate_name(int(pass_pick["kind"])),
+		" mark=",
+		UtilityEvaluator.candidate_name(int(mark_pick["kind"])),
+		" tactics_shared=",
+		util_away.tactics == match_node.tactics
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
