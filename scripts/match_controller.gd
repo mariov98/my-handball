@@ -9,6 +9,7 @@ class_name MatchController
 ## Bookkeeping: MatchPlayState + PlayerRegistry + thin BallState (SIM-005 / Arch §3/§11).
 ## Actions: match-scoped ActionPipeline (Arch §7 / TEC-005) — Input→Context→Validate.
 ## Input: match-scoped InputManager feeds ActionPipeline / handlers (Arch §7).
+## Rules: MatchRulesOwnership + WallCue (Arch §14) — HandballRules tick + 3 m wall cue.
 ## AI: match-scoped TacticalCoordinator stub (Arch §8) — formation/role intentions.
 
 enum AimMode { FACE, MOUSE_COURT }
@@ -66,6 +67,15 @@ var ball_state: BallState
 var actions: ActionPipeline
 ## Remap-aware intent collector — Input Manager → ActionPipeline / handlers.
 var input_manager: InputManager
+## Owns HandballRules + 3 m wall cue bookkeeping (Arch §14).
+var rules_ownership: MatchRulesOwnership
+## Forwarded to MatchRulesOwnership so existing callers / smoke keep working.
+var rules: HandballRules:
+	get:
+		return rules_ownership.rules if rules_ownership else null
+	set(value):
+		if rules_ownership:
+			rules_ownership.rules = value
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
@@ -128,7 +138,6 @@ var _pending_kickoff_team: int:
 	set(value):
 		if play_state:
 			play_state.pending_kickoff_team = value
-var rules: HandballRules = HandballRules.new()
 ## Phase E: Home shape presets (player toggles). Away AI picks by score/time.
 ## Int defaults match Formations.AttackShape.WIDE / DefenseShape.FLAT.
 var home_attack_shape: int = 0
@@ -171,13 +180,6 @@ var _seven_m_award_team: int:
 	set(value):
 		if play_state:
 			play_state.seven_m_award_team = value
-## R3.1: HUD + floor ring while ~3 m wall / hold-back applies (clears after throw).
-var _wall_cue_active: bool = false
-var _wall_cue_spot: Vector3 = Vector3.ZERO
-var _wall_cue_gap: float = 3.2
-var _wall_cue_award_team: int = 0
-var _wall_cue_ring: MeshInstance3D
-var _wall_cue_mat: StandardMaterial3D
 ## Core-loop soft-lock tracking (free ball / dead attack).
 var _loop_free_ball_t: float = 0.0
 var _loop_attack_team: int = -1
@@ -207,6 +209,7 @@ func _init() -> void:
 	ball_state = BallState.new()
 	actions = ActionPipeline.new()
 	input_manager = InputManager.new()
+	rules_ownership = MatchRulesOwnership.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -227,6 +230,8 @@ func _ready() -> void:
 		actions = ActionPipeline.new()
 	if input_manager == null:
 		input_manager = InputManager.new()
+	if rules_ownership == null:
+		rules_ownership = MatchRulesOwnership.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	if not actions.action_evaluated.is_connected(_on_action_evaluated):
@@ -234,6 +239,7 @@ func _ready() -> void:
 	_spawn_roster()
 	_collect_players()
 	ball_state.bind(ball)
+	rules_ownership.bind_presentation(self, hud)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -440,6 +446,11 @@ func _refresh_home_ai() -> void:
 
 
 func _wire_rules() -> void:
+	if rules_ownership == null:
+		rules_ownership = MatchRulesOwnership.new()
+		rules_ownership.bind_presentation(self, hud)
+	elif hud != null:
+		rules_ownership.set_hud(hud)
 	ball.picked_up.connect(_on_ball_picked_up)
 	ball.released.connect(_on_ball_released)
 	rules.rule_warning.connect(_on_rule_warning)
@@ -603,11 +614,10 @@ func _physics_process(delta: float) -> void:
 	_update_shot_hud()
 	_update_shapes_hud()
 	# Phase D: shoot charge counts as windup for contact fouls near the arc.
-	rules.set_windup(_charging and controlled_player != null and controlled_player.has_ball, true)
-	if rules.tick(delta, ball, _all_players()):
-		rules.set_windup(false)
+	# Rules tick + wall clear on violation live on MatchRulesOwnership.
+	var windup := _charging and controlled_player != null and controlled_player.has_ball
+	if rules_ownership and rules_ownership.tick_live(delta, ball, _all_players(), windup):
 		_clear_seven_m_ready()
-		_clear_wall_cue()
 		return
 	if period_done:
 		_on_period_expired()
@@ -1782,7 +1792,9 @@ func _run_rule_restart(code: String, _message: String, awarding_team_id: int, sp
 	_set_players_frozen(true)
 	_clear_possession()
 	# Refresh 3 m wall cue for this restart (or clear if this code has no wall).
-	if Formations.uses_three_meter_wall(code):
+	if rules_ownership:
+		rules_ownership.begin_wall_for_code(code, spot, awarding_team_id)
+	elif Formations.uses_three_meter_wall(code):
 		_begin_wall_cue(spot, Formations.three_meter_wall_gap(code), awarding_team_id)
 	else:
 		_clear_wall_cue()
@@ -2213,101 +2225,45 @@ func _clear_seven_m_ready() -> void:
 		_seven_m_timer = 0.0
 
 
-## R3.1: show HUD + floor ring while defenders must observe ~3 m (forming / until throw).
+## R3.1: thin delegates — WallCue lives on MatchRulesOwnership.
 func _begin_wall_cue(spot: Vector3, gap: float, awarding_team_id: int) -> void:
-	_wall_cue_active = true
-	_wall_cue_spot = Vector3(spot.x, 0.0, spot.z)
-	_wall_cue_gap = maxf(gap, 0.5)
-	_wall_cue_award_team = awarding_team_id
-	_ensure_wall_cue_ring()
-	_wall_cue_ring.visible = true
-	_wall_cue_ring.global_position = Vector3(_wall_cue_spot.x, 0.018, _wall_cue_spot.z)
-	_wall_cue_ring.global_rotation = Vector3.ZERO
-	_apply_wall_cue_ring_radius(_wall_cue_gap)
-	_refresh_wall_cue_hud()
+	if rules_ownership == null:
+		rules_ownership = MatchRulesOwnership.new()
+		rules_ownership.bind_presentation(self, hud)
+	rules_ownership.begin_wall(spot, gap, awarding_team_id)
 
 
 func _clear_wall_cue() -> void:
-	_wall_cue_active = false
-	_wall_cue_award_team = 0
-	if _wall_cue_ring != null and is_instance_valid(_wall_cue_ring):
-		_wall_cue_ring.visible = false
-	_refresh_wall_cue_hud()
+	if rules_ownership:
+		rules_ownership.clear_wall()
 
 
 func is_wall_cue_active() -> bool:
-	return _wall_cue_active
+	return rules_ownership != null and rules_ownership.is_wall_active()
 
 
 func get_wall_cue_spot() -> Vector3:
-	return _wall_cue_spot
+	return rules_ownership.wall_spot() if rules_ownership else Vector3.ZERO
 
 
 func get_wall_cue_gap() -> float:
-	return _wall_cue_gap
+	return rules_ownership.wall_gap() if rules_ownership else 0.0
 
 
 func is_wall_cue_ring_visible() -> bool:
-	return (
-		_wall_cue_ring != null
-		and is_instance_valid(_wall_cue_ring)
-		and _wall_cue_ring.visible
-	)
+	return rules_ownership != null and rules_ownership.is_wall_ring_visible()
 
 
 ## Clear when the restart throw leaves the awarding team (or play leaves the set piece).
 func _tick_wall_cue() -> void:
-	if not _wall_cue_active:
+	if rules_ownership == null:
 		return
-	if match_state != MatchState.LIVE and match_state != MatchState.RULE_RESTART:
-		_clear_wall_cue()
-		return
-	if match_state == MatchState.RULE_RESTART:
-		return
-	# LIVE: keep cue until the awarding side releases / loses the ball.
-	if ball == null or ball.carrier == null or ball.carrier.team_id != _wall_cue_award_team:
-		_clear_wall_cue()
-
-
-func _refresh_wall_cue_hud() -> void:
-	if hud == null or not hud.has_method("set_wall_cue"):
-		return
-	if _wall_cue_active:
-		hud.set_wall_cue(true, "3 m wall")
-	else:
-		hud.set_wall_cue(false)
-
-
-func _ensure_wall_cue_ring() -> void:
-	if _wall_cue_ring != null and is_instance_valid(_wall_cue_ring):
-		return
-	_wall_cue_ring = MeshInstance3D.new()
-	_wall_cue_ring.name = "ThreeMeterWallCue"
-	_wall_cue_mat = StandardMaterial3D.new()
-	_wall_cue_mat.albedo_color = Color(0.55, 0.82, 1.0, 0.42)
-	_wall_cue_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_wall_cue_mat.emission_enabled = true
-	_wall_cue_mat.emission = Color(0.45, 0.75, 1.0)
-	_wall_cue_mat.emission_energy_multiplier = 0.35
-	_wall_cue_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_wall_cue_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_wall_cue_ring.material_override = _wall_cue_mat
-	_wall_cue_ring.visible = false
-	_wall_cue_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_wall_cue_ring)
-	_apply_wall_cue_ring_radius(_wall_cue_gap)
-
-
-func _apply_wall_cue_ring_radius(gap: float) -> void:
-	if _wall_cue_ring == null or not is_instance_valid(_wall_cue_ring):
-		return
-	var torus := TorusMesh.new()
-	var half_w := 0.05
-	torus.inner_radius = maxf(0.2, gap - half_w)
-	torus.outer_radius = gap + half_w
-	torus.rings = 12
-	torus.ring_segments = 48
-	_wall_cue_ring.mesh = torus
+	rules_ownership.tick_wall(
+		match_state as int,
+		MatchState.LIVE as int,
+		MatchState.RULE_RESTART as int,
+		ball
+	)
 
 
 ## Wave 4 / R3.11: approx ready limit on 7 m — stall → goal throw to defense.

@@ -6719,6 +6719,70 @@ func _ready() -> void:
 		aim_cmd.mouse_delta
 	)
 
+	# --- MatchRulesOwnership + WallCue (Arch §14): rules tick + 3 m wall bookkeeping ---
+	if match_node.rules_ownership == null or not (match_node.rules_ownership is MatchRulesOwnership):
+		push_error("Smoke rules peel: MatchController must own MatchRulesOwnership")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/rules/match_rules_ownership.gd"):
+		push_error("Smoke rules peel: missing scripts/rules/match_rules_ownership.gd")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/rules/wall_cue.gd"):
+		push_error("Smoke rules peel: missing scripts/rules/wall_cue.gd")
+		get_tree().quit(1)
+		return
+	if match_node.rules == null or match_node.rules != match_node.rules_ownership.rules:
+		push_error("Smoke rules peel: rules must forward to MatchRulesOwnership.rules")
+		get_tree().quit(1)
+		return
+	if match_node.rules_ownership.wall_cue == null or not (match_node.rules_ownership.wall_cue is WallCue):
+		push_error("Smoke rules peel: MatchRulesOwnership must own WallCue")
+		get_tree().quit(1)
+		return
+	# Thin MC wrappers still drive the same R3.1 begin / clear / tick path.
+	var peel_spot := Vector3(-2.0, 0.0, 10.5)
+	match_node.match_state = MatchController.MatchState.RULE_RESTART
+	match_node._begin_wall_cue(peel_spot, Formations.WALL_GAP_M, 0)
+	if not match_node.is_wall_cue_active() or not match_node.rules_ownership.is_wall_active():
+		push_error("Smoke rules peel: _begin_wall_cue must activate WallCue via ownership")
+		get_tree().quit(1)
+		return
+	if absf(match_node.get_wall_cue_gap() - Formations.WALL_GAP_M) > 0.05:
+		push_error("Smoke rules peel: wall gap must forward from WallCue")
+		get_tree().quit(1)
+		return
+	if not match_node.is_wall_cue_ring_visible():
+		push_error("Smoke rules peel: floor ring should show while WallCue active")
+		get_tree().quit(1)
+		return
+	match_node.rules_ownership.begin_wall_for_code("seven_m", peel_spot, 1)
+	if match_node.is_wall_cue_active():
+		push_error("Smoke rules peel: seven_m must clear wall cue via begin_wall_for_code")
+		get_tree().quit(1)
+		return
+	match_node.rules_ownership.begin_wall_for_code("throw_in", peel_spot, 0)
+	if (
+		not match_node.is_wall_cue_active()
+		or absf(match_node.get_wall_cue_gap() - Formations.RESTART_GAP_M) > 0.05
+	):
+		push_error("Smoke rules peel: throw_in must begin wall with RESTART_GAP_M")
+		get_tree().quit(1)
+		return
+	match_node.match_state = MatchController.MatchState.LIVE
+	_smoke_clear_ball(ball)
+	match_node._tick_wall_cue()
+	if match_node.is_wall_cue_active() or match_node.is_wall_cue_ring_visible():
+		push_error("Smoke rules peel: wall cue should clear after free ball via ownership tick")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke MatchRulesOwnership+WallCue OK rules_fwd=",
+		match_node.rules is HandballRules,
+		" gap_ft=",
+		Formations.WALL_GAP_M
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
