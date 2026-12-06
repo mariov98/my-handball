@@ -6412,6 +6412,57 @@ func _ready() -> void:
 		util_away.tactics == match_node.tactics
 	)
 
+	# --- Arch §4 folder modularization (move-only; class_name still resolves) ---
+	var folder_rels: PackedStringArray = [
+		"simulation/match_simulation.gd",
+		"simulation/event_system.gd",
+		"simulation/statistics_system.gd",
+		"gameplay/action_pipeline.gd",
+		"gameplay/context_resolver.gd",
+		"gameplay/action_request.gd",
+		"gameplay/action_validator.gd",
+		"gameplay/action_result.gd",
+		"ai/utility_evaluator.gd",
+		"tactics/formations.gd",
+		"tactics/tactical_coordinator.gd",
+		"rules/handball_rules.gd",
+		"players/player_definition.gd",
+		"players/player_runtime_state.gd",
+	]
+	for rel in folder_rels:
+		var path := "res://scripts/%s" % rel
+		if not ResourceLoader.exists(path):
+			push_error("Smoke folders: missing %s" % path)
+			get_tree().quit(1)
+			return
+	# Old actions/ + flat formations/handball_rules paths must stay gone.
+	if ResourceLoader.exists("res://scripts/actions/action_pipeline.gd"):
+		push_error("Smoke folders: scripts/actions/ should be gone (moved to gameplay/)")
+		get_tree().quit(1)
+		return
+	if ResourceLoader.exists("res://scripts/formations.gd"):
+		push_error("Smoke folders: scripts/formations.gd should live under tactics/")
+		get_tree().quit(1)
+		return
+	if ResourceLoader.exists("res://scripts/handball_rules.gd"):
+		push_error("Smoke folders: scripts/handball_rules.gd should live under rules/")
+		get_tree().quit(1)
+		return
+	if ResourceLoader.exists("res://scripts/ai/tactical_coordinator.gd"):
+		push_error("Smoke folders: TacticalCoordinator should live under tactics/")
+		get_tree().quit(1)
+		return
+	# class_name still wires MatchController after the move.
+	if match_node.simulation == null or match_node.actions == null or match_node.tactics == null:
+		push_error("Smoke folders: MatchController must still own simulation/actions/tactics")
+		get_tree().quit(1)
+		return
+	if match_node.rules == null or not (match_node.rules is HandballRules):
+		push_error("Smoke folders: HandballRules must still construct after path move")
+		get_tree().quit(1)
+		return
+	print("Smoke folders OK packages=simulation,gameplay,ai,tactics,rules,players")
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
