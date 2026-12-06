@@ -6572,6 +6572,54 @@ func _ready() -> void:
 		match_node.ball_state.mode_label()
 	)
 
+	# --- App shell (Arch §5 / gap #8): Main + SceneManager; --smoke still lands on Match ---
+	var main_scene_path := str(ProjectSettings.get_setting("application/run/main_scene"))
+	if main_scene_path != "res://scenes/main/main.tscn":
+		push_error("Smoke shell: run/main_scene must be scenes/main/main.tscn, got %s" % main_scene_path)
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scenes/main/main.tscn"):
+		push_error("Smoke shell: missing scenes/main/main.tscn")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/scene_manager.gd"):
+		push_error("Smoke shell: missing scripts/scene_manager.gd")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/main_menu.gd"):
+		push_error("Smoke shell: missing scripts/main_menu.gd")
+		get_tree().quit(1)
+		return
+	var sm := get_node_or_null("/root/SceneManager")
+	if sm == null:
+		push_error("Smoke shell: SceneManager autoload missing")
+		get_tree().quit(1)
+		return
+	if not sm.has_method("go_to_match") or not sm.has_method("go_to_main"):
+		push_error("Smoke shell: SceneManager missing go_to_match/go_to_main")
+		get_tree().quit(1)
+		return
+	if not ProjectSettings.has_setting("autoload/SceneManager"):
+		push_error("Smoke shell: SceneManager must be registered as an autoload")
+		get_tree().quit(1)
+		return
+	# Match systems must remain scene-local (TEC-010); only thin SceneManager is global.
+	if ProjectSettings.has_setting("autoload/MatchSimulation"):
+		push_error("Smoke shell: MatchSimulation must not be an autoload")
+		get_tree().quit(1)
+		return
+	if get_tree().current_scene as MatchController == null:
+		push_error("Smoke shell: --smoke must still make MatchController the current scene")
+		get_tree().quit(1)
+		return
+	# Return-to-menu API clears match-transient training without leaking pending flag.
+	sm.pending_training = true
+	if not sm.consume_pending_training() or sm.pending_training:
+		push_error("Smoke shell: consume_pending_training must clear the flag")
+		get_tree().quit(1)
+		return
+	print("Smoke app shell OK main_scene=main SceneManager=autoload")
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
