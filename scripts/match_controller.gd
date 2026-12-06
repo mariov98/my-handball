@@ -6,6 +6,7 @@ class_name MatchController
 ## Phase G sim depth (7-man roster, stamina, dead-ball substitutions),
 ## Wave 7 closure: GK sub, remap/help, career/training lite, audio, hotseat.
 ## Lifecycle/clock/events: match-scoped MatchSimulation (Arch §3 / §10) — not an autoload.
+## Bookkeeping: MatchPlayState + PlayerRegistry + thin BallState (SIM-005 / Arch §3/§11).
 ## Actions: match-scoped ActionPipeline (Arch §7 / TEC-005) — Input→Context→Validate.
 ## AI: match-scoped TacticalCoordinator stub (Arch §8) — formation/role intentions.
 
@@ -54,6 +55,12 @@ var controlled_player: Player = null
 var controlled_team_id: int = 0
 ## Match-scoped simulation coordinator (lifecycle, clock, typed event log).
 var simulation: MatchSimulation
+## SIM-005 MatchState bookkeeping (possession / restart / 7 m flags).
+var play_state: MatchPlayState
+## Home/Away roster + bench lookup helpers.
+var registry: PlayerRegistry
+## Thin Free/Held/InFlight facade over Ball.carrier (no physics rewrite).
+var ball_state: BallState
 ## Contextual action pipeline (pass/shoot/jump/dribble gate for human + AI).
 var actions: ActionPipeline
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
@@ -92,11 +99,32 @@ var match_state: MatchState:
 	set(value):
 		if simulation:
 			simulation.set_match_state(value as MatchSimulation.MatchState)
-var _home_players: Array[Player] = []
-var _away_players: Array[Player] = []
+## Forwarded to PlayerRegistry (smoke / callers keep `_home_players` / `_away_players`).
+var _home_players: Array[Player]:
+	get:
+		return registry.home if registry else ([] as Array[Player])
+	set(value):
+		if registry:
+			registry.home = value
+var _away_players: Array[Player]:
+	get:
+		return registry.away if registry else ([] as Array[Player])
+	set(value):
+		if registry:
+			registry.away = value
 ## Last team that possessed the ball — camera stays behind them while the ball is free.
-var _attack_team_id: int = 0
-var _pending_kickoff_team: int = 0
+var _attack_team_id: int:
+	get:
+		return play_state.attack_team_id if play_state else 0
+	set(value):
+		if play_state:
+			play_state.attack_team_id = value
+var _pending_kickoff_team: int:
+	get:
+		return play_state.pending_kickoff_team if play_state else 0
+	set(value):
+		if play_state:
+			play_state.pending_kickoff_team = value
 var rules: HandballRules = HandballRules.new()
 ## Phase E: Home shape presets (player toggles). Away AI picks by score/time.
 ## Int defaults match Formations.AttackShape.WIDE / DefenseShape.FLAT.
@@ -121,10 +149,25 @@ var _shoot_aim_mouse_delta: Vector2 = Vector2.ZERO
 ## Pass soft-lock: stick to last good teammate while they stay roughly in the aim cone.
 var _pass_soft_lock: Player = null
 var _block_trace: BlockTrace
-## Wave 4: live 7 m ready window (taker must shoot before limit).
-var _seven_m_live: bool = false
-var _seven_m_timer: float = 0.0
-var _seven_m_award_team: int = 0
+## Wave 4: live 7 m ready window (taker must shoot before limit) — on MatchPlayState.
+var _seven_m_live: bool:
+	get:
+		return play_state.seven_m_live if play_state else false
+	set(value):
+		if play_state:
+			play_state.seven_m_live = value
+var _seven_m_timer: float:
+	get:
+		return play_state.seven_m_timer if play_state else 0.0
+	set(value):
+		if play_state:
+			play_state.seven_m_timer = value
+var _seven_m_award_team: int:
+	get:
+		return play_state.seven_m_award_team if play_state else 0
+	set(value):
+		if play_state:
+			play_state.seven_m_award_team = value
 ## R3.1: HUD + floor ring while ~3 m wall / hold-back applies (clears after throw).
 var _wall_cue_active: bool = false
 var _wall_cue_spot: Vector3 = Vector3.ZERO
@@ -156,6 +199,9 @@ var away_controlled_player: Player = null
 func _init() -> void:
 	# Create before property access; added to the tree in _ready (not an autoload).
 	simulation = MatchSimulation.new()
+	play_state = MatchPlayState.new()
+	registry = PlayerRegistry.new()
+	ball_state = BallState.new()
 	actions = ActionPipeline.new()
 	tactics = TacticalCoordinator.new()
 
@@ -167,6 +213,12 @@ func _ready() -> void:
 		simulation.name = "MatchSimulation"
 		add_child(simulation)
 	simulation.configure(period_length_seconds, periods_total)
+	if play_state == null:
+		play_state = MatchPlayState.new()
+	if registry == null:
+		registry = PlayerRegistry.new()
+	if ball_state == null:
+		ball_state = BallState.new()
 	if actions == null:
 		actions = ActionPipeline.new()
 	if tactics == null:
@@ -175,6 +227,7 @@ func _ready() -> void:
 		actions.action_evaluated.connect(_on_action_evaluated)
 	_spawn_roster()
 	_collect_players()
+	ball_state.bind(ball)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -722,21 +775,15 @@ func _update_shot_charge(delta: float) -> void:
 
 
 func _all_players() -> Array[Player]:
-	var out: Array[Player] = []
-	out.append_array(_home_players)
-	out.append_array(_away_players)
-	return out
+	if registry == null:
+		return []
+	return registry.all_players()
 
 
 func _collect_players() -> void:
-	_home_players.clear()
-	_away_players.clear()
-	for child in _home_root.get_children():
-		if child is Player:
-			_home_players.append(child)
-	for child in _away_root.get_children():
-		if child is Player:
-			_away_players.append(child)
+	if registry == null:
+		registry = PlayerRegistry.new()
+	registry.collect(_home_root, _away_root)
 
 
 func _wire_goals() -> void:
@@ -897,33 +944,23 @@ func _switch_to_best() -> void:
 
 
 func _on_court_players(team_id: int) -> Array[Player]:
-	var out: Array[Player] = []
-	var roster := _home_players if team_id == 0 else _away_players
-	for p in roster:
-		if p.on_bench:
-			continue
-		out.append(p)
-	return out
+	if registry == null:
+		return []
+	return registry.on_court(team_id)
 
 
 func _bench_players(team_id: int) -> Array[Player]:
-	var out: Array[Player] = []
-	var roster := _home_players if team_id == 0 else _away_players
-	for p in roster:
-		if p.on_bench and not p.excluded:
-			out.append(p)
-	return out
+	if registry == null:
+		return []
+	return registry.bench(team_id)
 
 
 ## Bench candidates matching the controlled player's GK/outfield role (R4.10).
 ## Sorted freshest-first so stamina influences sub value (R4.10 / R4.11).
 func _bench_candidates_for_sub(team_id: int, want_gk: bool) -> Array[Player]:
-	var out: Array[Player] = []
-	for p in _bench_players(team_id):
-		if p.is_goalkeeper == want_gk:
-			out.append(p)
-	out.sort_custom(func(a: Player, b: Player) -> bool: return a.stamina > b.stamina)
-	return out
+	if registry == null:
+		return []
+	return registry.bench_candidates_for_sub(team_id, want_gk)
 
 
 func _can_substitute_now() -> bool:
@@ -1666,6 +1703,8 @@ func _on_ball_picked_up(player: Player) -> void:
 	rules.on_pickup(player)
 	_sync_carrier_pivot(player)
 	_attack_team_id = player.team_id
+	if play_state:
+		play_state.set_possession(player)
 	if simulation and player != null:
 		simulation.record_possession(player, true)
 	# Team control: while Home has the ball, always ride the carrier
@@ -1699,6 +1738,8 @@ func _on_ball_released(player: Player) -> void:
 		else:
 			simulation.record_shot(player, pos, meta)
 		simulation.record_possession(player, false)
+	if play_state:
+		play_state.clear_possession_refs()
 	_update_stats_hud(false)
 	_update_rules_hud()
 
@@ -1895,6 +1936,8 @@ func _clear_possession() -> void:
 	for p in _all_players():
 		p.has_ball = false
 		p.dribbling = false
+	if play_state:
+		play_state.clear_possession_refs()
 
 
 ## Reliable restart/kickoff possession — never leave a free ball after a whistle.
@@ -1921,6 +1964,8 @@ func _give_ball_to(taker: Player) -> void:
 		ball.picked_up.emit(taker)
 	taker.has_ball = true
 	taker.dribbling = false
+	if play_state:
+		play_state.set_possession(taker)
 	if taker.has_method("_ai_reset_possession_tracking"):
 		taker._ai_reset_possession_tracking()
 
@@ -2059,25 +2104,15 @@ func _recover_orphaned_ball() -> void:
 
 
 func _goalkeeper_for(team_id: int) -> Player:
-	var roster := _home_players if team_id == 0 else _away_players
-	for p in roster:
-		if p.is_goalkeeper:
-			return p
-	return null
+	if registry == null:
+		return null
+	return registry.goalkeeper(team_id)
 
 
 func _nearest_outfield(team_id: int, spot: Vector3) -> Player:
-	var roster := _on_court_players(team_id)
-	var best: Player = null
-	var best_d := INF
-	for p in roster:
-		if p.is_goalkeeper or p.excluded:
-			continue
-		var d := p.global_position.distance_squared_to(spot)
-		if d < best_d:
-			best_d = d
-			best = p
-	return best
+	if registry == null:
+		return null
+	return registry.nearest_outfield(team_id, spot)
 
 
 ## Short HUD label for exclusion / red pip (role when on-court known, else name).
@@ -2197,8 +2232,11 @@ func _end_exclusion(player: Player) -> void:
 
 
 func _clear_seven_m_ready() -> void:
-	_seven_m_live = false
-	_seven_m_timer = 0.0
+	if play_state:
+		play_state.clear_seven_m_ready()
+	else:
+		_seven_m_live = false
+		_seven_m_timer = 0.0
 
 
 ## R3.1: show HUD + floor ring while defenders must observe ~3 m (forming / until throw).
@@ -2646,6 +2684,8 @@ func _update_stats_hud(force_visible: bool = false) -> void:
 
 
 func _first_outfield(roster: Array[Player]) -> Player:
+	if registry:
+		return registry.first_outfield(roster)
 	for p in roster:
 		if not p.is_goalkeeper and not p.excluded and not p.on_bench:
 			return p
