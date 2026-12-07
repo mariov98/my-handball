@@ -330,8 +330,8 @@ scenes/match/     match.tscn, camera_rig.tscn
 scenes/ui/        hud.tscn
 scripts/          match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
   scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
-  simulation/     MatchSimulation, MatchPlayState, PlayerRegistry, BallState, events, stats
-  gameplay/       InputManager + ActionPipeline + CraftRouting + ChargeOrchestration + ShootCamPresentation
+  simulation/     MatchSimulation, MatchPlayState, PlayerRegistry, BallState, RestartOrchestration, events, stats
+  gameplay/       InputManager + ActionPipeline + CraftRouting + ChargeOrchestration + ShootCamPresentation + ControlHandoff
   ai/             UtilityEvaluator, AiConfigure
   tactics/        Formations, TacticalCoordinator
   rules/          HandballRules, MatchRulesOwnership, WallCue, ExclusionBookkeeping, SetPieceRestart
