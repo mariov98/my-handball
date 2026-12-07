@@ -4,6 +4,7 @@ class_name HandballRules
 ## Phase 2 sport-logic approximations. Held by MatchRulesOwnership.
 ## ExclusionBookkeeping + SetPieceRestart peel park/return + set-piece routing;
 ## RestartOrchestration + ControlHandoff peel freeze/give-ball/resume + team control.
+## FoulDetector peels windup contact → FT / 7 m / exclusion signals (Arch §14).
 ## Tracks steps, passive, OOB, goal-area violations and reports when they fire.
 ## Phase B: 3 s hold + dribble stream (step/hold reset on catch) + double-dribble lite.
 ## Phase C: IHF-inspired passive hybrid — progress/tempo warns, then pass-count.
@@ -53,31 +54,23 @@ const STEPS_ASSIST_AT := 3
 ## Master switch for hold/step auto-dribble helpers (never forces a double-dribble).
 const AUTO_DRIBBLE_ASSIST := true
 
-## Phase D / Wave 4 contact (tunable feel knobs — weightier body checks).
-## Defender reach-in / body-check volume while attacker windups near 6–9 m.
-const CONTACT_REACH_M := 1.12
-## Arc band from defending goal end where contact during windup is a foul.
-const FOUL_ARC_MIN_M := 6.0
-const FOUL_ARC_MAX_M := 9.5
-## Clear-chance heuristic: airborne shooter inside this distance → 7 m.
-## Approx (not full IHF referee judgment) — documented in README.
-const CLEAR_CHANCE_DIST_M := 8.0
-## Grounded 1v1 clear-chance inside this distance with behind contact (Wave 4 harden).
-const CLEAR_CHANCE_GROUND_DIST_M := 7.0
-## Brief overlap before whistle — longer = heavier contact weight.
-const CONTACT_HOLD_S := 0.07
-## Dot of defender direction vs carrier facing; ≤ this = behind/side (not front).
-const BEHIND_SIDE_DOT := 0.28
-## Strict behind for push/pull exclusion (front defense must not false-positive).
-const BEHIND_PUSH_DOT := -0.15
-## Head/neck contact uses carrier HeadRegion (Wave 1 anchor) — approx radius.
-const HEAD_CONTACT_M := 0.58
-## Relative approach speed into the head that upgrades touch → hit (red).
-const HEAD_HIT_APPROACH_MPS := 2.45
-## When true, seven_m fouls set last_foul_warrants_exclusion for MatchController.
-const EXCLUDE_ON_SEVEN_M := true
+## Phase D / Wave 4 contact knobs — owned by FoulDetector; forwarded for smoke / docs.
+const CONTACT_REACH_M := FoulDetector.CONTACT_REACH_M
+const FOUL_ARC_MIN_M := FoulDetector.FOUL_ARC_MIN_M
+const FOUL_ARC_MAX_M := FoulDetector.FOUL_ARC_MAX_M
+const CLEAR_CHANCE_DIST_M := FoulDetector.CLEAR_CHANCE_DIST_M
+const CLEAR_CHANCE_GROUND_DIST_M := FoulDetector.CLEAR_CHANCE_GROUND_DIST_M
+const CONTACT_HOLD_S := FoulDetector.CONTACT_HOLD_S
+const BEHIND_SIDE_DOT := FoulDetector.BEHIND_SIDE_DOT
+const BEHIND_PUSH_DOT := FoulDetector.BEHIND_PUSH_DOT
+const HEAD_CONTACT_M := FoulDetector.HEAD_CONTACT_M
+const HEAD_HIT_APPROACH_MPS := FoulDetector.HEAD_HIT_APPROACH_MPS
+const EXCLUDE_ON_SEVEN_M := FoulDetector.EXCLUDE_ON_SEVEN_M
 ## Approx ready-window for a 7 m taker before sandbox turnover (Wave 4 / R3.11).
 const SEVEN_M_READY_LIMIT_S := 5.0
+
+## Contact foul detector (Arch §14 peel) — windup FT / 7 m / exclusion signals.
+var foul_detector: FoulDetector
 
 var enabled: bool = true
 var last_touch_team_id: int = 0
@@ -128,7 +121,10 @@ var _lockout: bool = false ## true while MatchController runs a restart
 ## Phase D: MatchController sets while shoot charge / pass act is live.
 var _windup_active: bool = false
 var _windup_is_shot: bool = false
-var _contact_timers: Dictionary = {} ## defender instance_id -> float
+
+
+func _init() -> void:
+	foul_detector = FoulDetector.new()
 
 
 func reset_possession_tracking() -> void:
@@ -144,7 +140,9 @@ func reset_possession_tracking() -> void:
 	_possession_team_id = -1
 	_reset_hold_and_dribble()
 	_area_timers.clear()
-	_contact_timers.clear()
+	if foul_detector:
+		foul_detector.clear_timers()
+		foul_detector.windup_is_shot = false
 	_windup_active = false
 	_windup_is_shot = false
 	last_fouler = null
@@ -168,8 +166,11 @@ func end_lockout() -> void:
 func set_windup(active: bool, is_shot: bool = true) -> void:
 	_windup_active = active
 	_windup_is_shot = is_shot if active else false
+	if foul_detector == null:
+		foul_detector = FoulDetector.new()
+	foul_detector.windup_is_shot = _windup_is_shot
 	if not active:
-		_contact_timers.clear()
+		foul_detector.clear_timers()
 
 
 ## Instant pass-act probe (pass has no charge window). Returns true if foul emitted.
@@ -442,7 +443,8 @@ func tick(delta: float, ball: Ball, players: Array[Player]) -> bool:
 		_steps_warned = false
 		_pivot_foot = PIVOT_NONE
 		_reset_hold_and_dribble()
-		_contact_timers.clear()
+		if foul_detector:
+			foul_detector.clear_timers()
 
 	if _tick_oob(ball, carrier):
 		return true
@@ -722,231 +724,55 @@ func _free_throw_spot(near: Vector3, awarding_team_id: int) -> Vector3:
 
 
 func _tick_contact(delta: float, carrier: Player, players: Array[Player]) -> bool:
-	# Accumulate overlap, then whistle (arcade bump → FT / 7 m).
-	var fouler := _find_contact_fouler(carrier, players)
-	if fouler == null:
-		_contact_timers.clear()
-		return false
-	var id := fouler.get_instance_id()
-	var t: float = float(_contact_timers.get(id, 0.0)) + delta
-	_contact_timers[id] = t
-	# Drop timers for other defenders so a brush doesn't linger.
-	for key in _contact_timers.keys():
-		if int(key) != id:
-			_contact_timers.erase(key)
-	if t < CONTACT_HOLD_S:
-		return false
-	return _emit_contact_foul(carrier, fouler)
+	# Contact heuristics live on FoulDetector; HandballRules applies the outcome.
+	if foul_detector == null:
+		foul_detector = FoulDetector.new()
+	foul_detector.windup_is_shot = _windup_is_shot
+	var outcome := foul_detector.tick(
+		delta, carrier, players, Callable(self, "_free_throw_spot")
+	)
+	return _apply_foul_outcome(outcome)
 
 
 ## Immediate evaluate (pass act / smoke). Skips the short hold when `instant`.
 func _evaluate_contact(carrier: Player, players: Array[Player], instant: bool) -> bool:
-	var fouler := _find_contact_fouler(carrier, players)
-	if fouler == null:
+	if foul_detector == null:
+		foul_detector = FoulDetector.new()
+	foul_detector.windup_is_shot = _windup_is_shot
+	var outcome := foul_detector.evaluate(
+		carrier, players, Callable(self, "_free_throw_spot"), instant
+	)
+	return _apply_foul_outcome(outcome)
+
+
+## Apply FoulDetector structured outcome → last_foul_* + rule_violation.
+func _apply_foul_outcome(outcome: Dictionary) -> bool:
+	if outcome.is_empty():
 		return false
-	if not instant:
-		var id := fouler.get_instance_id()
-		_contact_timers[id] = CONTACT_HOLD_S
-	return _emit_contact_foul(carrier, fouler)
-
-
-func _find_contact_fouler(carrier: Player, players: Array[Player]) -> Player:
-	if carrier == null or not _in_attack_foul_zone(carrier.global_position, carrier.team_id):
-		return null
-	var best: Player = null
-	var best_d := INF
-	for p in players:
-		if p == null or p == carrier or p.is_goalkeeper:
-			continue
-		if p.team_id == carrier.team_id:
-			continue
-		# Excluded defenders are off the court.
-		if p.excluded or p.on_bench:
-			continue
-		var d := _planar_distance(carrier.global_position, p.global_position)
-		if d > CONTACT_REACH_M:
-			continue
-		if d < best_d:
-			best_d = d
-			best = p
-	return best
-
-
-func _emit_contact_foul(carrier: Player, fouler: Player) -> bool:
-	last_fouler = fouler
-	last_foul_warrants_exclusion = false
-	last_foul_warrants_red = false
-	last_foul_kind = "ordinary"
-	var award := carrier.team_id
-	var dist_goal := _dist_to_defend_goal(carrier.global_position, 1 - carrier.team_id)
-	var behind_side := _is_contact_from_behind_or_side(carrier, fouler)
-	var behind_push := _is_contact_from_behind(carrier, fouler)
-	var head_sev := _head_contact_severity(carrier, fouler)
-	# Clear-chance heuristic (approx): airborne shooter inside ~8 m + behind/side,
-	# or grounded 1v1 shot windup inside ~7 m with behind contact (Wave 4 harden).
-	# Height/up-velocity count even if floor contact is sticky after a teleport frame.
-	var airborne_shot := (
-		_is_airborne(carrier)
-		or carrier.global_position.y > 0.85
-		or carrier.velocity.y > 1.0
+	last_fouler = outcome.get("fouler") as Player
+	last_foul_warrants_exclusion = bool(outcome.get("warrants_exclusion", false))
+	last_foul_warrants_red = bool(outcome.get("warrants_red", false))
+	last_foul_kind = str(outcome.get("kind", "ordinary"))
+	rule_violation.emit(
+		str(outcome.get("code", "foul")),
+		str(outcome.get("message", "Foul — free throw")),
+		int(outcome.get("award_team_id", 0)),
+		outcome.get("spot", Vector3.ZERO) as Vector3
 	)
-	var clear_air := (
-		_windup_is_shot
-		and airborne_shot
-		and dist_goal <= CLEAR_CHANCE_DIST_M
-		and behind_side
-	)
-	var clear_ground := (
-		_windup_is_shot
-		and not airborne_shot
-		and dist_goal <= CLEAR_CHANCE_GROUND_DIST_M
-		and behind_push
-	)
-	# Illegal defense in the crease during a shot windup near goal → 7 m (approx).
-	var illegal_area_def := (
-		_windup_is_shot
-		and dist_goal <= CLEAR_CHANCE_DIST_M
-		and Court.in_goal_area(fouler.global_position, 1 - carrier.team_id)
-	)
-	var clear_chance := clear_air or clear_ground or illegal_area_def
-
-	# Wave 4 foul ladder (severity first):
-	# head hit → red; head touch → 2'; clear chance → 7 m; behind push → 2'; else FT.
-	if head_sev == "hit":
-		last_foul_kind = "head_hit"
-		last_foul_warrants_red = true
-		last_foul_warrants_exclusion = false
-		if clear_chance:
-			var spot7 := Court.seven_meter_spot(1 - award)
-			rule_violation.emit(
-				"seven_m",
-				"7 m — red — head contact",
-				award,
-				spot7
-			)
-			return true
-		var ft_hit := _free_throw_spot(Court.clamp_to_court_xz(carrier.global_position, 1.0), award)
-		rule_violation.emit("foul", "Red — head contact", award, ft_hit)
-		return true
-
-	if head_sev == "touch":
-		last_foul_kind = "head_touch"
-		last_foul_warrants_exclusion = true
-		if clear_chance:
-			var spot_ht := Court.seven_meter_spot(1 - award)
-			rule_violation.emit(
-				"seven_m",
-				"7 m — head/neck contact",
-				award,
-				spot_ht
-			)
-			return true
-		var ft_touch := _free_throw_spot(Court.clamp_to_court_xz(carrier.global_position, 1.0), award)
-		rule_violation.emit("foul", "2 min — head/neck contact", award, ft_touch)
-		return true
-
-	if clear_chance:
-		last_foul_kind = "clear_chance"
-		last_foul_warrants_exclusion = EXCLUDE_ON_SEVEN_M
-		var spot := Court.seven_meter_spot(1 - award)
-		rule_violation.emit(
-			"seven_m",
-			"7 m — clear chance (heuristic)",
-			award,
-			spot
-		)
-		return true
-
-	if behind_push:
-		last_foul_kind = "behind_push"
-		last_foul_warrants_exclusion = true
-		var ft_behind := _free_throw_spot(Court.clamp_to_court_xz(carrier.global_position, 1.0), award)
-		rule_violation.emit("foul", "2 min — push from behind", award, ft_behind)
-		return true
-
-	# Default arcade path: free throw at foul spot (front / ordinary contact).
-	var ft := Court.clamp_to_court_xz(carrier.global_position, 1.0)
-	ft = _free_throw_spot(ft, award)
-	rule_violation.emit("foul", "Foul — free throw", award, ft)
 	return true
 
 
-func _in_attack_foul_zone(pos: Vector3, attack_team_id: int) -> bool:
-	var defend_team := 1 - attack_team_id
-	var dist := _dist_to_defend_goal(pos, defend_team)
-	# Allow head-contact fouls slightly deeper / wider; zone still centers on 6–9 m.
-	return dist >= FOUL_ARC_MIN_M - 0.4 and dist <= FOUL_ARC_MAX_M + 0.6
+## Smoke / Wave4 still call rules._head_contact_severity — forward to FoulDetector.
+func _head_contact_severity(carrier: Player, fouler: Player) -> String:
+	if foul_detector == null:
+		foul_detector = FoulDetector.new()
+	return foul_detector.head_contact_severity(carrier, fouler)
 
 
+## Kept for smoke diagnostics (Phase D print); FoulDetector has its own copy.
 func _dist_to_defend_goal(pos: Vector3, defending_team_id: int) -> float:
 	var end_z := -Court.HALF_LENGTH if defending_team_id == 0 else Court.HALF_LENGTH
 	var nearest_x := clampf(pos.x, -Court.GOAL_WIDTH * 0.5, Court.GOAL_WIDTH * 0.5)
 	var dx := pos.x - nearest_x
 	var dz := pos.z - end_z
-	return sqrt(dx * dx + dz * dz)
-
-
-func _is_contact_from_behind_or_side(carrier: Player, defender: Player) -> bool:
-	return _facing_dot_to_defender(carrier, defender) <= BEHIND_SIDE_DOT
-
-
-## Stricter behind heuristic for push/pull exclusion (R3.7) — front defense stays clean.
-func _is_contact_from_behind(carrier: Player, defender: Player) -> bool:
-	return _facing_dot_to_defender(carrier, defender) <= BEHIND_PUSH_DOT
-
-
-func _facing_dot_to_defender(carrier: Player, defender: Player) -> float:
-	var face := carrier.face_direction()
-	face.y = 0.0
-	if face.length_squared() < 0.0001:
-		face = Vector3(0.0, 0.0, 1.0 if carrier.team_id == 0 else -1.0)
-	else:
-		face = face.normalized()
-	var to_def := Vector3(
-		defender.global_position.x - carrier.global_position.x,
-		0.0,
-		defender.global_position.z - carrier.global_position.z
-	)
-	if to_def.length_squared() < 0.0001:
-		return -1.0
-	to_def = to_def.normalized()
-	return face.dot(to_def)
-
-
-## Uses carrier HeadRegion (Wave 1). Returns "" | "touch" | "hit".
-func _head_contact_severity(carrier: Player, fouler: Player) -> String:
-	if carrier == null or fouler == null:
-		return ""
-	var head := carrier.get_head_region() if carrier.has_method("get_head_region") else null
-	var head_pos: Vector3
-	if head != null:
-		head_pos = head.global_position
-	else:
-		head_pos = carrier.global_position + Vector3(0.0, 1.72, 0.0)
-	# Defender reach into head/neck height (hands / upper torso approx).
-	var reach := fouler.global_position + Vector3(0.0, 1.55, 0.0)
-	var d := reach.distance_to(head_pos)
-	var planar := _planar_distance(carrier.global_position, fouler.global_position)
-	if d > HEAD_CONTACT_M and not (planar <= 0.55 and absf(reach.y - head_pos.y) <= 0.4):
-		return ""
-	# Approach speed into the head upgrades touch → violent hit (red).
-	# Positive = fouler closing on the head relative to the carrier.
-	var rel := fouler.velocity - carrier.velocity
-	var to_head := Vector3(head_pos.x - reach.x, 0.0, head_pos.z - reach.z)
-	var approach := 0.0
-	if to_head.length_squared() > 0.0001:
-		approach = rel.dot(to_head.normalized())
-	var airborne_fouler := (
-		fouler.global_position.y > 0.55
-		or fouler.velocity.y > 1.4
-		or fouler.diving
-	)
-	if approach >= HEAD_HIT_APPROACH_MPS or airborne_fouler:
-		return "hit"
-	return "touch"
-
-
-func _planar_distance(a: Vector3, b: Vector3) -> float:
-	var dx := a.x - b.x
-	var dz := a.z - b.z
 	return sqrt(dx * dx + dz * dz)
