@@ -4,7 +4,7 @@ class_name CraftRouting
 ## PassCraft / ShotCraft / ThrowMotion wiring peeled from MatchController (Arch §7 / §14).
 ## Builds charged-shot release params and pass soft-lock / empty-cone toss routing.
 ## Charge state / shoot-cam live on ChargeOrchestration + ShootCamPresentation;
-## MatchController keeps try_shoot / try_pass orchestration + thin delegates.
+## try_shoot / try_pass sequencing lives on ShotPassOrchestration (calls through here).
 ## Zero feel change — extract + delegate only. Does not rewrite craft math contracts.
 
 ## Pass soft-lock: stick to last good teammate while they stay roughly in the aim cone.
