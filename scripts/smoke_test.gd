@@ -6870,6 +6870,107 @@ func _ready() -> void:
 		yaw_ft
 	)
 
+	# --- CraftRouting + AiConfigure (Arch §7 / §8 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/craft_routing.gd"):
+		push_error("Smoke craft peel: missing scripts/gameplay/craft_routing.gd")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/ai/ai_configure.gd"):
+		push_error("Smoke craft peel: missing scripts/ai/ai_configure.gd")
+		get_tree().quit(1)
+		return
+	if match_node.craft == null or not (match_node.craft is CraftRouting):
+		push_error("Smoke craft peel: MatchController must own CraftRouting")
+		get_tree().quit(1)
+		return
+	# Charged-shot build must route through CraftRouting (ShotCraft / ThrowMotion wiring).
+	var craft_shooter: Player = match_node.controlled_player
+	if craft_shooter == null:
+		craft_shooter = match_node._first_outfield(match_node._home_players)
+	if craft_shooter == null:
+		push_error("Smoke craft peel: need Home shooter")
+		get_tree().quit(1)
+		return
+	var craft_aim := Vector3(0.0, 0.1, 1.0).normalized()
+	var craft_built := CraftRouting.build_charged_shot(
+		craft_shooter, ShotCraft.CHARGE_TIME_S * 0.8, false, craft_aim, false
+	)
+	if craft_built.is_empty() or not craft_built.has("aim") or not craft_built.has("impulse"):
+		push_error("Smoke craft peel: build_charged_shot must return aim+impulse")
+		get_tree().quit(1)
+		return
+	var craft_imp: float = float(craft_built["impulse"])
+	var craft_ref_imp := ShotCraft.impulse_for_charge(ShotCraft.charge_01(ShotCraft.CHARGE_TIME_S * 0.8), false)
+	if absf(craft_imp - craft_ref_imp) > 2.5:
+		push_error(
+			"Smoke craft peel: impulse far from ShotCraft band (%s vs ~%s)"
+			% [craft_imp, craft_ref_imp]
+		)
+		get_tree().quit(1)
+		return
+	# Empty-cone toss + pass soft-lock routing.
+	var lob_toss: Dictionary = CraftRouting.empty_cone_toss(Vector3(0, 0, 1), PassCraft.PassType.LOB)
+	if float(lob_toss.get("loft", 0.0)) < PassCraft.LOB_LOFT_MIN - 0.001:
+		push_error("Smoke craft peel: LOB empty-cone loft mismatch")
+		get_tree().quit(1)
+		return
+	var craft_passer: Player = match_node._first_outfield(match_node._home_players)
+	var craft_recv: Player = null
+	for p in match_node._on_court_players(0):
+		if p != null and p != craft_passer and not p.is_goalkeeper:
+			craft_recv = p
+			break
+	if craft_passer == null or craft_recv == null:
+		push_error("Smoke craft peel: need Home passer+receiver")
+		get_tree().quit(1)
+		return
+	match_node.craft.soft_lock = null
+	var pick := match_node._best_pass_target(
+		craft_passer, (craft_recv.global_position - craft_passer.global_position).normalized()
+	)
+	if pick == null:
+		# Force soft-lock path: seed lock then re-query with wider aim.
+		match_node.craft.soft_lock = craft_recv
+		pick = match_node._best_pass_target(craft_passer, craft_passer.face_direction())
+	if match_node._pass_soft_lock != match_node.craft.soft_lock:
+		push_error("Smoke craft peel: _pass_soft_lock must forward CraftRouting.soft_lock")
+		get_tree().quit(1)
+		return
+	# AiConfigure: uncontrolled on-court Home enables; controlled stays human.
+	var ai_home: Player = null
+	for p in match_node._home_players:
+		if p != null and p != match_node.controlled_player and not p.on_bench and not p.excluded:
+			ai_home = p
+			break
+	if ai_home == null:
+		push_error("Smoke AI peel: need uncontrolled Home teammate")
+		get_tree().quit(1)
+		return
+	ai_home.ai_enabled = false
+	match_node._configure_ai()
+	if not ai_home.ai_enabled:
+		push_error("Smoke AI peel: _configure_ai must enable uncontrolled Home via AiConfigure")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player != null and match_node.controlled_player.ai_enabled:
+		push_error("Smoke AI peel: controlled player must stay human (team control)")
+		get_tree().quit(1)
+		return
+	ai_home.ai_enabled = false
+	match_node._refresh_home_ai()
+	if not ai_home.ai_enabled:
+		push_error("Smoke AI peel: _refresh_home_ai must re-enable via AiConfigure")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke CraftRouting+AiConfigure OK impulse=",
+		snappedf(craft_imp, 0.01),
+		" soft_fwd=",
+		match_node._pass_soft_lock == match_node.craft.soft_lock,
+		" ai_on=",
+		ai_home.ai_enabled
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
