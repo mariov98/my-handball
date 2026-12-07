@@ -7194,6 +7194,112 @@ func _ready() -> void:
 		" home_only=true"
 	)
 
+	# --- FoulDetector (Arch §14 peel) ---
+	if not ResourceLoader.exists("res://scripts/rules/foul_detector.gd"):
+		push_error("Smoke foul peel: missing scripts/rules/foul_detector.gd")
+		get_tree().quit(1)
+		return
+	if match_node.rules == null or match_node.rules.foul_detector == null:
+		push_error("Smoke foul peel: HandballRules must own FoulDetector")
+		get_tree().quit(1)
+		return
+	if not (match_node.rules.foul_detector is FoulDetector):
+		push_error("Smoke foul peel: foul_detector must be FoulDetector")
+		get_tree().quit(1)
+		return
+	# Consts forwarded HandballRules → FoulDetector (feel knobs unchanged).
+	if (
+		absf(HandballRules.CONTACT_HOLD_S - FoulDetector.CONTACT_HOLD_S) > 0.001
+		or absf(HandballRules.CONTACT_REACH_M - FoulDetector.CONTACT_REACH_M) > 0.001
+		or HandballRules.EXCLUDE_ON_SEVEN_M != FoulDetector.EXCLUDE_ON_SEVEN_M
+	):
+		push_error("Smoke foul peel: HandballRules contact consts must forward FoulDetector")
+		get_tree().quit(1)
+		return
+	# Structured FT / 7 m / exclusion via FoulDetector.evaluate (no MC restart side effects).
+	_smoke_prepare_live(match_node, ball)
+	for p in match_node._all_players():
+		p.exclusion_remaining = 0.0
+		p.excluded = false
+		p.disqualified = false
+		p.on_bench = false
+	var fd_carrier: Player = match_node._first_outfield(match_node._home_players)
+	var fd_def: Player = null
+	for p in match_node._away_players:
+		if not p.is_goalkeeper and not p.on_bench:
+			fd_def = p
+			break
+	if fd_carrier == null or fd_def == null:
+		push_error("Smoke foul peel: need Home + Away outfield")
+		get_tree().quit(1)
+		return
+	var fd := match_node.rules.foul_detector as FoulDetector
+	var ft_spot_cb := Callable(match_node.rules, "_free_throw_spot")
+	# Side contact inside reach, in 6–9 m band → ordinary FT.
+	fd_carrier.global_position = Vector3(0.5, fd_carrier.start_position.y, 12.0)
+	fd_carrier.rotation.y = 0.0
+	fd_carrier.velocity = Vector3.ZERO
+	fd_def.global_position = fd_carrier.global_position + Vector3(0.7, 0.0, 0.15)
+	fd_def.velocity = Vector3.ZERO
+	fd.windup_is_shot = true
+	var ft_out := fd.evaluate(fd_carrier, match_node._all_players(), ft_spot_cb, true)
+	if ft_out.is_empty() or str(ft_out.get("code", "")) != "foul":
+		push_error("Smoke foul peel: FoulDetector side contact must free-throw, got %s" % ft_out)
+		get_tree().quit(1)
+		return
+	if str(ft_out.get("kind", "")) != "ordinary":
+		push_error("Smoke foul peel: expected ordinary FT kind, got %s" % ft_out.get("kind", ""))
+		get_tree().quit(1)
+		return
+	if ft_out.get("fouler") != fd_def:
+		push_error("Smoke foul peel: FT fouler must be the contact defender")
+		get_tree().quit(1)
+		return
+	if bool(ft_out.get("warrants_exclusion", false)) or bool(ft_out.get("warrants_red", false)):
+		push_error("Smoke foul peel: ordinary FT must not signal exclusion/red")
+		get_tree().quit(1)
+		return
+	# Clear-chance: airborne + behind inside ~8 m → 7 m + exclusion signal.
+	fd_carrier.global_position = Vector3(0.2, 1.4, 13.5)
+	fd_carrier.rotation.y = 0.0
+	fd_carrier.velocity = Vector3(0.0, 2.5, 0.0)
+	fd_def.global_position = fd_carrier.global_position + Vector3(0.15, 0.0, -0.75)
+	fd_def.global_position.y = fd_def.start_position.y
+	fd_def.velocity = Vector3.ZERO
+	fd.windup_is_shot = true
+	var seven_out := fd.evaluate(fd_carrier, match_node._all_players(), ft_spot_cb, true)
+	if seven_out.is_empty() or str(seven_out.get("code", "")) != "seven_m":
+		push_error("Smoke foul peel: FoulDetector clear-chance must award 7 m, got %s" % seven_out)
+		get_tree().quit(1)
+		return
+	if str(seven_out.get("kind", "")) != "clear_chance":
+		push_error(
+			"Smoke foul peel: expected clear_chance kind, got %s" % seven_out.get("kind", "")
+		)
+		get_tree().quit(1)
+		return
+	if not bool(seven_out.get("warrants_exclusion", false)):
+		push_error("Smoke foul peel: clear-chance must signal exclusion")
+		get_tree().quit(1)
+		return
+	if seven_out.get("fouler") != fd_def:
+		push_error("Smoke foul peel: 7 m fouler must be the contact defender")
+		get_tree().quit(1)
+		return
+	# HandballRules still owns apply (tick → _apply_foul_outcome); prove callable exists.
+	if not match_node.rules.has_method("_apply_foul_outcome"):
+		push_error("Smoke foul peel: HandballRules missing _apply_foul_outcome")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke FoulDetector OK ft=",
+		str(ft_out.get("code", "")),
+		" seven=",
+		str(seven_out.get("code", "")),
+		" excl_signal=",
+		bool(seven_out.get("warrants_exclusion", false))
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

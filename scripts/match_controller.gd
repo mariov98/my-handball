@@ -11,6 +11,7 @@ class_name MatchController
 ## Input: match-scoped InputManager feeds ActionPipeline / handlers (Arch §7).
 ## Rules: MatchRulesOwnership + WallCue (Arch §14) — HandballRules tick + 3 m wall cue.
 ## Exclusions / set-piece: ExclusionBookkeeping + SetPieceRestart (Arch §14 peel).
+## Fouls: FoulDetector contact ladder under HandballRules (Arch §14 peel).
 ## Craft: CraftRouting wires PassCraft / ShotCraft / ThrowMotion (Arch §7 peel).
 ## Charge / shoot-cam: ChargeOrchestration + ShootCamPresentation (Arch §7 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).

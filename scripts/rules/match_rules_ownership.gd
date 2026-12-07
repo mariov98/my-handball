@@ -4,6 +4,7 @@ class_name MatchRulesOwnership
 ## Owns HandballRules + WallCue bookkeeping peeled from MatchController (Arch §14).
 ## Exclusion park/return → ExclusionBookkeeping; set-piece routing → SetPieceRestart.
 ## Async restart freeze / give-ball → RestartOrchestration; control → ControlHandoff.
+## Contact foul heuristics → FoulDetector (owned by HandballRules).
 ## MatchController remains scene owner for craft, input, HUD/camera nodes.
 ## Extract + delegate only — zero feel change.
 
