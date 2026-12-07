@@ -1,10 +1,10 @@
 extends RefCounted
 class_name HandballRules
 
-## Phase 2 sport-logic approximations. Held by MatchRulesOwnership; MatchController
-## still owns async restart orchestration (ExclusionBookkeeping + SetPieceRestart peel
-## the park/return + set-piece routing). Tracks steps, passive, OOB, goal-area
-## violations and reports when they fire.
+## Phase 2 sport-logic approximations. Held by MatchRulesOwnership.
+## ExclusionBookkeeping + SetPieceRestart peel park/return + set-piece routing;
+## RestartOrchestration + ControlHandoff peel freeze/give-ball/resume + team control.
+## Tracks steps, passive, OOB, goal-area violations and reports when they fire.
 ## Phase B: 3 s hold + dribble stream (step/hold reset on catch) + double-dribble lite.
 ## Phase C: IHF-inspired passive hybrid — progress/tempo warns, then pass-count.
 ## Phase D: contact lite during shoot/pass windup → FT / heuristic 7 m (+ exclusion flag).

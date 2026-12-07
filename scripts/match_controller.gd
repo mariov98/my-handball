@@ -13,6 +13,7 @@ class_name MatchController
 ## Exclusions / set-piece: ExclusionBookkeeping + SetPieceRestart (Arch §14 peel).
 ## Craft: CraftRouting wires PassCraft / ShotCraft / ThrowMotion (Arch §7 peel).
 ## Charge / shoot-cam: ChargeOrchestration + ShootCamPresentation (Arch §7 peel).
+## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
 enum AimMode { FACE, MOUSE_COURT }
@@ -20,11 +21,12 @@ enum AimMode { FACE, MOUSE_COURT }
 enum MatchState { PRE_KICKOFF, LIVE, GOAL_PAUSE, PERIOD_BREAK, MATCH_OVER, RULE_RESTART }
 
 const SHOOT_IMPULSE := 16.0 ## Fallback / legacy tap strength (charge system preferred).
-const GOAL_PAUSE_DELAY := 1.25
-const GOAL_SLOWMO_SCALE := 0.38
-const KICKOFF_FREEZE := 0.55
-const RESTART_FREEZE := 0.5
-const PERIOD_BREAK_DELAY := 1.7
+## Forwarded to RestartOrchestration so smoke / screenshots keep MatchController.* names.
+const GOAL_PAUSE_DELAY := RestartOrchestration.GOAL_PAUSE_DELAY
+const GOAL_SLOWMO_SCALE := RestartOrchestration.GOAL_SLOWMO_SCALE
+const KICKOFF_FREEZE := RestartOrchestration.KICKOFF_FREEZE
+const RESTART_FREEZE := RestartOrchestration.RESTART_FREEZE
+const PERIOD_BREAK_DELAY := RestartOrchestration.PERIOD_BREAK_DELAY
 const BLOCK_TRACE_LEN := 9.5
 ## Soft-pass impulse band (kept in sync with PassCraft.IMPULSE_*).
 const PASS_IMPULSE_MIN := 8.5
@@ -87,6 +89,10 @@ var craft: CraftRouting
 var charge: ChargeOrchestration
 ## Shoot-cam + goal crosshair presentation helper (Arch §7 peel).
 var shoot_cam: ShootCamPresentation
+## Async restart freeze / give-ball / resume orchestration (Arch peel).
+var restart: RestartOrchestration
+## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
+var control_handoff: ControlHandoff
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
@@ -260,6 +266,8 @@ func _init() -> void:
 	craft = CraftRouting.new()
 	charge = ChargeOrchestration.new()
 	shoot_cam = ShootCamPresentation.new()
+	restart = RestartOrchestration.new()
+	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -291,6 +299,10 @@ func _ready() -> void:
 		charge = ChargeOrchestration.new()
 	if shoot_cam == null:
 		shoot_cam = ShootCamPresentation.new()
+	if restart == null:
+		restart = RestartOrchestration.new()
+	if control_handoff == null:
+		control_handoff = ControlHandoff.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	if not actions.action_evaluated.is_connected(_on_action_evaluated):
@@ -301,6 +313,7 @@ func _ready() -> void:
 	rules_ownership.bind_presentation(self, hud)
 	shoot_cam.bind(self, camera_rig, hud)
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
+	restart.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -946,37 +959,20 @@ func _update_shapes_hud() -> void:
 
 
 func _cycle_teammate() -> void:
+	# Q cycle selection lives on ControlHandoff; MC still applies _set_controlled.
 	var roster := _on_court_players(controlled_team_id)
-	if roster.size() < 2:
-		return
-	# Cycle: next on-court index (wrap), skipping excluded players.
-	var start_i := 0
-	for i in range(roster.size()):
-		if roster[i] == controlled_player:
-			start_i = i
-			break
-	for step in range(1, roster.size() + 1):
-		var next_i := (start_i + step) % roster.size()
-		if roster[next_i].excluded:
-			continue
-		_set_controlled(roster[next_i])
-		return
+	var next := ControlHandoff.next_cycle_target(roster, controlled_player)
+	if next:
+		_set_controlled(next)
 
 
 ## Switch-to-best: ball nearest / open receiver / best defender (Phase 4).
 func _switch_to_best() -> void:
+	# R switch selection lives on ControlHandoff; MC still applies _set_controlled.
 	var roster := _on_court_players(controlled_team_id)
-	if roster.size() < 2:
-		return
-	var best: Player = null
-	var best_score := -INF
-	for p in roster:
-		if p == controlled_player:
-			continue
-		var s := Formations.switch_score(p, controlled_player, ball, _attack_team_id)
-		if s > best_score:
-			best_score = s
-			best = p
+	var best := ControlHandoff.best_switch_target(
+		roster, controlled_player, ball, _attack_team_id
+	)
 	if best:
 		_set_controlled(best)
 
@@ -1596,11 +1592,10 @@ func _on_ball_picked_up(player: Player) -> void:
 		play_state.set_possession(player)
 	if simulation and player != null:
 		simulation.record_possession(player, true)
-	# Team control: while Home has the ball, always ride the carrier
-	# (pickup, catch, GK gather, restart give). Never force Away control.
-	if player != null and player.team_id == 0 and not player.on_bench and not player.excluded:
-		if controlled_player != player:
-			_set_controlled(player)
+	# Team control handoff lives on ControlHandoff (auto Home carrier).
+	# Never force Away control on Away possession.
+	if ControlHandoff.should_auto_ride_home(player) and controlled_player != player:
+		_set_controlled(player)
 	_update_rules_hud()
 
 
@@ -1692,6 +1687,10 @@ func _on_rule_violation(code: String, message: String, awarding_team_id: int, sp
 
 
 func _run_rule_restart(code: String, _message: String, awarding_team_id: int, spot: Vector3) -> void:
+	# Freeze / give-ball / resume timing lives on RestartOrchestration.
+	if restart == null:
+		restart = RestartOrchestration.new()
+		restart.bind(self)
 	match_state = MatchState.RULE_RESTART
 	rules.begin_lockout()
 	_set_players_frozen(true)
@@ -1704,49 +1703,43 @@ func _run_rule_restart(code: String, _message: String, awarding_team_id: int, sp
 	else:
 		_clear_wall_cue()
 
-	var use_gk := SetPieceRestart.prefers_goalkeeper_taker(code)
-	var taker: Player = null
-	if use_gk:
-		taker = _goalkeeper_for(awarding_team_id)
-	if taker == null:
-		taker = _nearest_outfield(awarding_team_id, spot)
-	if taker == null:
-		var roster := _home_players if awarding_team_id == 0 else _away_players
-		taker = _first_outfield(roster)
-		if taker == null and not roster.is_empty():
-			taker = roster[0]
+	var taker := RestartOrchestration.pick_rule_taker(
+		code,
+		awarding_team_id,
+		spot,
+		Callable(self, "_goalkeeper_for"),
+		Callable(self, "_nearest_outfield"),
+		Callable(self, "_roster_for_team"),
+		Callable(self, "_first_outfield")
+	)
 
 	# Phase 4/D: place both teams into set-piece shape (9 m wall / 7 m / throw-in).
 	_place_set_piece(code, awarding_team_id, spot, taker)
 
 	if taker:
-		taker.rotation.y = SetPieceRestart.taker_face_yaw(code, awarding_team_id, spot)
-		taker.velocity = Vector3.ZERO
+		RestartOrchestration.pose_rule_taker(taker, code, awarding_team_id, spot)
 		_give_ball_to(taker)
 		_attack_team_id = awarding_team_id
 		camera_rig.set_attack_direction(awarding_team_id == 0)
 		rules.on_pickup(taker)
 
 	# Prefer controlling the home taker on home awards; else first outfield.
-	if awarding_team_id == 0 and taker and taker.team_id == 0:
-		_set_controlled(taker)
-	else:
-		var home_starter := _first_outfield(_home_players)
-		if home_starter:
-			_set_controlled(home_starter)
-		elif not _home_players.is_empty():
-			_set_controlled(_home_players[0])
+	var home_ctrl := ControlHandoff.pick_home_control(
+		awarding_team_id, taker, _home_players, Callable(self, "_first_outfield")
+	)
+	if home_ctrl:
+		_set_controlled(home_ctrl)
 
 	_refresh_hud()
 	_update_rules_hud()
 	if hud and hud.has_method("flash_restart"):
 		hud.flash_restart(code, awarding_team_id)
 
-	await get_tree().create_timer(RESTART_FREEZE).timeout
+	await restart.await_freeze(RESTART_FREEZE)
 	if match_state == MatchState.MATCH_OVER:
 		return
 	# Soft-lock guard: never leave RULE_RESTART without a live ball + unfrozen roster.
-	if taker != null and (ball.carrier != taker or not taker.has_ball):
+	if RestartOrchestration.needs_re_give(taker, ball):
 		_give_ball_to(taker)
 		rules.on_pickup(taker)
 	rules.end_lockout()
@@ -1754,13 +1747,19 @@ func _run_rule_restart(code: String, _message: String, awarding_team_id: int, sp
 	match_state = MatchState.LIVE
 	_reset_core_loop_guards()
 	# Wave 4 / R3.11: arm 7 m ready window once the set piece goes live.
-	if Formations.is_seven_meter_code(code):
+	var seven := RestartOrchestration.seven_m_ready_after_resume(code, awarding_team_id)
+	if seven.get("live", false):
 		_seven_m_live = true
-		_seven_m_timer = 0.0
-		_seven_m_award_team = awarding_team_id
+		_seven_m_timer = float(seven.get("timer", 0.0))
+		_seven_m_award_team = int(seven.get("award_team", awarding_team_id))
 	else:
 		_clear_seven_m_ready()
 	_update_rules_hud()
+
+
+## Roster accessor for RestartOrchestration.pick_rule_taker (Callable).
+func _roster_for_team(team_id: int) -> Array[Player]:
+	return _home_players if team_id == 0 else _away_players
 
 
 func _place_set_piece(code: String, awarding_team_id: int, spot: Vector3, taker: Player) -> void:
@@ -2233,12 +2232,16 @@ func _on_goal_scored(scoring_team_id: int, goal_owner_team_id: int) -> void:
 		MetaMode.training_goals += 1
 		_update_meta_hud()
 	# Phase 5 juice: slow-mo + punchy banner / screen flash (wall-clock pause).
+	# Goal-pause timing lives on RestartOrchestration.
+	if restart == null:
+		restart = RestartOrchestration.new()
+		restart.bind(self)
 	Engine.time_scale = GOAL_SLOWMO_SCALE
 	if hud and hud.has_method("flash_goal"):
 		hud.flash_goal(scoring_team_id)
 	# Conceding team (goal owner) restarts from center.
 	_pending_kickoff_team = goal_owner_team_id
-	await get_tree().create_timer(GOAL_PAUSE_DELAY, true, true).timeout
+	await restart.await_freeze(GOAL_PAUSE_DELAY, true)
 	Engine.time_scale = 1.0
 	if match_state == MatchState.MATCH_OVER:
 		return
@@ -2273,14 +2276,21 @@ func _on_period_expired() -> void:
 		return
 	if hud and hud.has_method("flash_period_end"):
 		hud.flash_period_end(current_period, stats_line)
-	await get_tree().create_timer(PERIOD_BREAK_DELAY).timeout
+	if restart == null:
+		restart = RestartOrchestration.new()
+		restart.bind(self)
+	await restart.await_freeze(PERIOD_BREAK_DELAY)
 	simulation.advance_period()
 	# Alternate kickoff each period: home starts P1, away starts P2, …
-	var kick_team := 0 if (current_period % 2) == 1 else 1
+	var kick_team := RestartOrchestration.period_kickoff_team(current_period)
 	await _run_kickoff(kick_team, "Period %d kickoff" % current_period)
 
 
 func _run_kickoff(kickoff_team_id: int, reason: String = "Kickoff") -> void:
+	# Freeze / give-ball / resume timing lives on RestartOrchestration.
+	if restart == null:
+		restart = RestartOrchestration.new()
+		restart.bind(self)
 	match_state = MatchState.PRE_KICKOFF
 	rules.begin_lockout()
 	_clear_wall_cue()
@@ -2300,35 +2310,28 @@ func _run_kickoff(kickoff_team_id: int, reason: String = "Kickoff") -> void:
 		taker = roster[0]
 	# Place taker near center facing the attack; give possession.
 	if taker:
-		var face_yaw := 0.0 if kickoff_team_id == 0 else PI
-		taker.global_position = Vector3(0.0, 0.0, -1.2 if kickoff_team_id == 0 else 1.2)
-		taker.rotation.y = face_yaw
-		taker.velocity = Vector3.ZERO
+		RestartOrchestration.pose_kickoff_taker(taker, kickoff_team_id)
 		_resolve_player_overlaps(taker)
 		_give_ball_to(taker)
 		_attack_team_id = kickoff_team_id
 		camera_rig.set_attack_direction(kickoff_team_id == 0)
 		rules.on_pickup(taker)
-	# Human always controls Home. When Home kicks off, ride the taker;
-	# otherwise keep an on-court Home outfielder for defense.
-	if kickoff_team_id == 0 and taker != null and taker.team_id == 0:
-		_set_controlled(taker)
-	else:
-		var home_starter := _first_outfield(_home_players)
-		if home_starter:
-			_set_controlled(home_starter)
-		elif not _home_players.is_empty():
-			_set_controlled(_home_players[0])
+	# Human always controls Home via ControlHandoff (ride taker or defensive outfielder).
+	var home_ctrl := ControlHandoff.pick_home_control(
+		kickoff_team_id, taker, _home_players, Callable(self, "_first_outfield")
+	)
+	if home_ctrl:
+		_set_controlled(home_ctrl)
 	_refresh_hud()
 	_update_rules_hud()
 	if hud and hud.has_method("flash_kickoff"):
 		hud.flash_kickoff(reason, kickoff_team_id)
 	print("%s — team %d has the ball" % [reason, kickoff_team_id])
-	await get_tree().create_timer(KICKOFF_FREEZE).timeout
+	await restart.await_freeze(KICKOFF_FREEZE)
 	if match_state == MatchState.MATCH_OVER:
 		return
 	# Soft-lock guard: same as rule restart — never go LIVE with no carrier.
-	if taker != null and (ball.carrier != taker or not taker.has_ball):
+	if RestartOrchestration.needs_re_give(taker, ball):
 		_give_ball_to(taker)
 		rules.on_pickup(taker)
 	rules.end_lockout()

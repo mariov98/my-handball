@@ -7075,6 +7075,125 @@ func _ready() -> void:
 		" suppress_fwd=true"
 	)
 
+	# --- RestartOrchestration + ControlHandoff (Arch peel) ---
+	if not ResourceLoader.exists("res://scripts/simulation/restart_orchestration.gd"):
+		push_error("Smoke restart/control peel: missing restart_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/gameplay/control_handoff.gd"):
+		push_error("Smoke restart/control peel: missing control_handoff.gd")
+		get_tree().quit(1)
+		return
+	if match_node.restart == null or not (match_node.restart is RestartOrchestration):
+		push_error("Smoke restart peel: MatchController must own RestartOrchestration")
+		get_tree().quit(1)
+		return
+	if match_node.control_handoff == null or not (match_node.control_handoff is ControlHandoff):
+		push_error("Smoke control peel: MatchController must own ControlHandoff")
+		get_tree().quit(1)
+		return
+	# Freeze consts must stay forwarded on MatchController for smoke / screenshots.
+	if (
+		absf(MatchController.RESTART_FREEZE - RestartOrchestration.RESTART_FREEZE) > 0.001
+		or absf(MatchController.KICKOFF_FREEZE - RestartOrchestration.KICKOFF_FREEZE) > 0.001
+		or absf(MatchController.GOAL_PAUSE_DELAY - RestartOrchestration.GOAL_PAUSE_DELAY) > 0.001
+	):
+		push_error("Smoke restart peel: MatchController freeze consts must forward RestartOrchestration")
+		get_tree().quit(1)
+		return
+	# Soft-lock re-give + seven-m arm helpers.
+	var restart_carrier: Player = match_node._first_outfield(match_node._home_players)
+	if restart_carrier == null:
+		push_error("Smoke restart peel: need Home outfield")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	if RestartOrchestration.needs_re_give(restart_carrier, ball):
+		# No carrier yet — needs_re_give should be true (carrier mismatch).
+		pass
+	else:
+		push_error("Smoke restart peel: needs_re_give should be true with free ball")
+		get_tree().quit(1)
+		return
+	match_node._give_ball_to(restart_carrier)
+	if RestartOrchestration.needs_re_give(restart_carrier, ball):
+		push_error("Smoke restart peel: needs_re_give should be false after give-ball")
+		get_tree().quit(1)
+		return
+	var seven_arm := RestartOrchestration.seven_m_ready_after_resume("seven_m", 0)
+	if not seven_arm.get("live", false) or int(seven_arm.get("award_team", -1)) != 0:
+		push_error("Smoke restart peel: seven_m_ready_after_resume must arm for seven_m")
+		get_tree().quit(1)
+		return
+	var no_seven := RestartOrchestration.seven_m_ready_after_resume("traveling", 1)
+	if no_seven.get("live", false):
+		push_error("Smoke restart peel: traveling must not arm 7 m")
+		get_tree().quit(1)
+		return
+	if RestartOrchestration.period_kickoff_team(1) != 0 or RestartOrchestration.period_kickoff_team(2) != 1:
+		push_error("Smoke restart peel: period_kickoff_team P1=Home P2=Away")
+		get_tree().quit(1)
+		return
+	# ControlHandoff: auto-ride Home only; never Away.
+	var away_of: Player = match_node._first_outfield(match_node._away_players)
+	if not ControlHandoff.should_auto_ride_home(restart_carrier):
+		push_error("Smoke control peel: should_auto_ride_home Home outfield")
+		get_tree().quit(1)
+		return
+	if away_of != null and ControlHandoff.should_auto_ride_home(away_of):
+		push_error("Smoke control peel: must never auto-ride Away")
+		get_tree().quit(1)
+		return
+	var pick_home := ControlHandoff.pick_home_control(
+		0, restart_carrier, match_node._home_players, Callable(match_node, "_first_outfield")
+	)
+	if pick_home != restart_carrier:
+		push_error("Smoke control peel: Home award must prefer Home taker")
+		get_tree().quit(1)
+		return
+	var pick_def := ControlHandoff.pick_home_control(
+		1, away_of, match_node._home_players, Callable(match_node, "_first_outfield")
+	)
+	if pick_def == null or pick_def.team_id != 0:
+		push_error("Smoke control peel: Away award must keep Home control")
+		get_tree().quit(1)
+		return
+	# Q cycle + R switch selection helpers.
+	var court_home := match_node._on_court_players(0)
+	match_node._set_controlled(restart_carrier)
+	var cycled := ControlHandoff.next_cycle_target(court_home, restart_carrier)
+	if cycled == null or cycled == restart_carrier or cycled.team_id != 0:
+		push_error("Smoke control peel: next_cycle_target must pick another Home")
+		get_tree().quit(1)
+		return
+	var best_pick := ControlHandoff.best_switch_target(
+		court_home, restart_carrier, ball, 0
+	)
+	if best_pick == null or best_pick == restart_carrier:
+		push_error("Smoke control peel: best_switch_target must pick another teammate")
+		get_tree().quit(1)
+		return
+	# Thin MC wrappers still route through helpers.
+	match_node._cycle_teammate()
+	if match_node.controlled_player != cycled:
+		# Cycle may skip if controlled changed; at least must stay Home on-court.
+		if (
+			match_node.controlled_player == null
+			or match_node.controlled_player.team_id != 0
+			or match_node.controlled_player == restart_carrier
+		):
+			push_error("Smoke control peel: _cycle_teammate must hand off via ControlHandoff")
+			get_tree().quit(1)
+			return
+	print(
+		"Smoke RestartOrchestration+ControlHandoff OK re_give=false seven=",
+		seven_arm.get("live", false),
+		" cycle=",
+		cycled.player_index if cycled else -1,
+		" home_only=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

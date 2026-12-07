@@ -2,8 +2,8 @@ extends RefCounted
 class_name SetPieceRestart
 
 ## Set-piece restart placement + face-yaw routing peeled from MatchController (Arch §14).
-## Uses Formations for slots; MatchController keeps async restart orchestration
-## (freeze / give-ball / control / 7 m ready). Zero feel change.
+## Uses Formations for slots; async freeze / give-ball / resume live on
+## RestartOrchestration; control handoff on ControlHandoff. Zero feel change.
 
 ## True when the awarding team's GK should take the restart (goal throw).
 static func prefers_goalkeeper_taker(code: String) -> bool:
