@@ -7300,6 +7300,94 @@ func _ready() -> void:
 		bool(seven_out.get("warrants_exclusion", false))
 	)
 
+	# --- ShotPassOrchestration (Arch §7 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/shot_pass_orchestration.gd"):
+		push_error("Smoke shot/pass peel: missing scripts/gameplay/shot_pass_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if match_node.shot_pass == null or not (match_node.shot_pass is ShotPassOrchestration):
+		push_error("Smoke shot/pass peel: MatchController must own ShotPassOrchestration")
+		get_tree().quit(1)
+		return
+	# Impulse consts forwarded MatchController → ShotPassOrchestration.
+	if (
+		absf(MatchController.PASS_IMPULSE_MIN - ShotPassOrchestration.PASS_IMPULSE_MIN) > 0.001
+		or absf(MatchController.PASS_IMPULSE_MAX - ShotPassOrchestration.PASS_IMPULSE_MAX) > 0.001
+	):
+		push_error("Smoke shot/pass peel: PASS_IMPULSE_* must forward ShotPassOrchestration")
+		get_tree().quit(1)
+		return
+	# Thin MC wrappers still route through ShotPassOrchestration (pass soft-lock + empty toss).
+	var spo_passer: Player = match_node._first_outfield(match_node._home_players)
+	var spo_recv: Player = null
+	for p in match_node._on_court_players(0):
+		if p != null and p != spo_passer and not p.is_goalkeeper:
+			spo_recv = p
+			break
+	if spo_passer == null or spo_recv == null:
+		push_error("Smoke shot/pass peel: need Home passer+receiver")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	match_node._set_controlled(spo_passer)
+	ball.global_position = spo_passer.global_position + Vector3(0.3, 1.1, 0.0)
+	if not ball.try_pickup(spo_passer):
+		push_error("Smoke shot/pass peel: pickup failed")
+		get_tree().quit(1)
+		return
+	spo_passer.has_ball = true
+	# Seed soft-lock toward receiver; try_pass must keep CraftRouting soft-lock path.
+	match_node.craft.soft_lock = null
+	var spo_aim := (spo_recv.global_position - spo_passer.global_position).normalized()
+	spo_aim.y = 0.0
+	match_node.craft.soft_lock = spo_recv
+	# Charge must cancel + suppress when pass steals the hold.
+	match_node.charge.begin()
+	if not match_node._charging:
+		push_error("Smoke shot/pass peel: charge.begin must set _charging")
+		get_tree().quit(1)
+		return
+	match_node._try_pass()
+	if match_node._charging:
+		push_error("Smoke shot/pass peel: _try_pass must cancel active charge")
+		get_tree().quit(1)
+		return
+	if not match_node._pass_suppress_shoot:
+		push_error("Smoke shot/pass peel: _try_pass must suppress shoot until release")
+		get_tree().quit(1)
+		return
+	# Soft-lock forward still tracks CraftRouting after orchestration peel.
+	if match_node._pass_soft_lock != match_node.craft.soft_lock:
+		push_error("Smoke shot/pass peel: _pass_soft_lock must forward CraftRouting.soft_lock")
+		get_tree().quit(1)
+		return
+	# Instant shoot path still routes through ShotPassOrchestration → CraftRouting.
+	_smoke_clear_ball(ball)
+	match_node.charge.clear_suppress()
+	ball.global_position = spo_passer.global_position + Vector3(0.3, 1.1, 0.0)
+	if not ball.try_pickup(spo_passer):
+		push_error("Smoke shot/pass peel: re-pickup for shoot failed")
+		get_tree().quit(1)
+		return
+	spo_passer.has_ball = true
+	match_node._set_controlled(spo_passer)
+	match_node._try_shoot()
+	# Ball should leave the carrier after craft release.
+	if match_node._charging:
+		push_error("Smoke shot/pass peel: _try_shoot must not leave charge active")
+		get_tree().quit(1)
+		return
+	if spo_passer.has_ball or ball.carrier == spo_passer:
+		push_error("Smoke shot/pass peel: _try_shoot must release ball via ShotPassOrchestration")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke ShotPassOrchestration OK suppress=true soft_fwd=",
+		match_node._pass_soft_lock == match_node.craft.soft_lock,
+		" impulse_fwd=true released=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

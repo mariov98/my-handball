@@ -14,6 +14,7 @@ class_name MatchController
 ## Fouls: FoulDetector contact ladder under HandballRules (Arch §14 peel).
 ## Craft: CraftRouting wires PassCraft / ShotCraft / ThrowMotion (Arch §7 peel).
 ## Charge / shoot-cam: ChargeOrchestration + ShootCamPresentation (Arch §7 peel).
+## Shot / pass: ShotPassOrchestration sequences try_shoot / try_pass (Arch §7 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -29,9 +30,9 @@ const KICKOFF_FREEZE := RestartOrchestration.KICKOFF_FREEZE
 const RESTART_FREEZE := RestartOrchestration.RESTART_FREEZE
 const PERIOD_BREAK_DELAY := RestartOrchestration.PERIOD_BREAK_DELAY
 const BLOCK_TRACE_LEN := 9.5
-## Soft-pass impulse band (kept in sync with PassCraft.IMPULSE_*).
-const PASS_IMPULSE_MIN := 8.5
-const PASS_IMPULSE_MAX := 13.0
+## Soft-pass impulse band — forwarded to ShotPassOrchestration (smoke / callers keep names).
+const PASS_IMPULSE_MIN := ShotPassOrchestration.PASS_IMPULSE_MIN
+const PASS_IMPULSE_MAX := ShotPassOrchestration.PASS_IMPULSE_MAX
 ## Core-loop feel: free ball / stalled attack soft-lock guards (R4.1).
 const LOOP_FREE_BALL_S := 3.6
 const LOOP_STALL_NO_PROGRESS_S := 6.5
@@ -90,6 +91,8 @@ var craft: CraftRouting
 var charge: ChargeOrchestration
 ## Shoot-cam + goal crosshair presentation helper (Arch §7 peel).
 var shoot_cam: ShootCamPresentation
+## try_shoot / try_pass orchestration — craft release onto Ball (Arch §7 peel).
+var shot_pass: ShotPassOrchestration
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -267,6 +270,7 @@ func _init() -> void:
 	craft = CraftRouting.new()
 	charge = ChargeOrchestration.new()
 	shoot_cam = ShootCamPresentation.new()
+	shot_pass = ShotPassOrchestration.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -300,6 +304,8 @@ func _ready() -> void:
 		charge = ChargeOrchestration.new()
 	if shoot_cam == null:
 		shoot_cam = ShootCamPresentation.new()
+	if shot_pass == null:
+		shot_pass = ShotPassOrchestration.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -314,6 +320,7 @@ func _ready() -> void:
 	rules_ownership.bind_presentation(self, hud)
 	shoot_cam.bind(self, camera_rig, hud)
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
+	shot_pass.bind(self)
 	restart.bind(self)
 	_wire_goals()
 	_wire_rules()
@@ -1179,67 +1186,27 @@ func _cancel_charge() -> void:
 
 
 func _release_charged_shot() -> void:
-	if charge == null:
-		charge = ChargeOrchestration.new()
-	if not _charging:
-		return
-	# Pass/fake suppress still runs full cancel (motion + shoot-cam snap).
-	if _pass_suppress_shoot:
-		_cancel_charge()
-		return
-	var held := charge.take_release()
-	if held < 0.0:
-		return
-	_try_shoot_charged(held)
-	_clear_shoot_goal_aim()
+	# Charged-release handoff lives on ShotPassOrchestration.
+	if shot_pass == null:
+		shot_pass = ShotPassOrchestration.new()
+		shot_pass.bind(self)
+	shot_pass.release_charged_shot()
 
 
 func _try_shoot_charged(held_s: float) -> void:
-	if controlled_player == null or not controlled_player.has_ball:
-		if hud and hud.has_method("set_shot_status"):
-			hud.set_shot_status(0.0, false, "", false)
-		_end_shoot_cam_presentation(0.0)
-		return
-	var lob := Input.is_action_pressed("lob")
-	var aim_base := _compute_aim(lob)
-	# Craft math (ShotCraft / ThrowMotion / stamina scatter) lives on CraftRouting.
-	# Charge bookkeeping already cleared by ChargeOrchestration.take_release / begin.
-	var built := CraftRouting.build_charged_shot(
-		controlled_player,
-		held_s,
-		lob,
-		aim_base,
-		_shoot_goal_aim_active
-	)
-	var aim: Vector3 = built["aim"]
-	var impulse: float = built["impulse"]
-	var up: float = built["up"]
-	var meta: Dictionary = built["meta"]
-	var wing: bool = built["wing"]
-	var jump_q: int = built["jump_q"]
-	var from: Vector3 = built["from"]
-	var was_jump_shot := bool(meta.get("jump_shot", false)) or jump_q >= 0
-	if controlled_player.try_shoot(aim, impulse, ball, up, meta):
-		_spawn_shot_trace(from, aim, lob, jump_q)
-		# Nearby defending outfield raise hands for the contest window.
-		_nudge_defenders_to_block(controlled_player.team_id, from, aim)
-		# Shoot cam: wing finishes hand off to wing cinematic; jump shot gets short slow-mo.
-		if wing and camera_rig:
-			_end_shoot_cam_presentation(0.0)
-			camera_rig.trigger_wing_cinematic()
-		else:
-			_end_shoot_cam_presentation(0.55 if was_jump_shot else 0.42)
-			if was_jump_shot and camera_rig and camera_rig.has_method("trigger_jump_shot_slowmo"):
-				camera_rig.trigger_jump_shot_slowmo()
-	else:
-		_end_shoot_cam_presentation(0.0)
-	if hud and hud.has_method("set_shot_status"):
-		hud.set_shot_status(0.0, false, "", false)
+	# Craft release → ball launch sequencing lives on ShotPassOrchestration.
+	if shot_pass == null:
+		shot_pass = ShotPassOrchestration.new()
+		shot_pass.bind(self)
+	shot_pass.try_shoot_charged(held_s)
 
 
 ## Instant tap path used by smoke / scripts (full mid charge, flat).
 func _try_shoot() -> void:
-	_try_shoot_charged(ShotCraft.CHARGE_TIME_S * 0.55)
+	if shot_pass == null:
+		shot_pass = ShotPassOrchestration.new()
+		shot_pass.bind(self)
+	shot_pass.try_shoot()
 
 
 ## Arch §7 world snapshot for Context Resolver (shared human path).
@@ -1284,45 +1251,12 @@ func _on_action_evaluated(result: ActionResult) -> void:
 
 ## Soft pass to best teammate in the aim cone (light lead assist). Never fires a shot.
 ## Pass types: flat (default) · bounce (hold B / D-pad Left) · lob (hold F / LT).
+## Sequencing (cancel-charge / soft-lock / empty-cone) lives on ShotPassOrchestration.
 func _try_pass() -> void:
-	if controlled_player == null or not controlled_player.has_ball:
-		return
-	# Harden vs shoot-charge: cancel power hold and suppress shoot until release.
-	if _charging:
-		_cancel_charge()
-	charge.suppress_until_shoot_up()
-	# Phase D: pass act can still draw a contact foul near 6–9 m (FT, not 7 m).
-	if rules.probe_pass_act_contact(ball, _all_players()):
-		return
-	var lob_held := input_manager.lob_held() if input_manager else Input.is_action_pressed("lob")
-	var bounce_held := (
-		input_manager.bounce_pass_held()
-		if input_manager
-		else Input.is_action_pressed("bounce_pass")
-	)
-	var pass_type := PassCraft.resolve_pass_type(lob_held, bounce_held)
-	var aim_hint := _compute_aim(pass_type == PassCraft.PassType.LOB)
-	aim_hint.y = 0.0
-	if aim_hint.length_squared() < 0.01:
-		aim_hint = controlled_player.face_direction()
-		aim_hint.y = 0.0
-	var target := _best_pass_target(controlled_player, aim_hint)
-	if target:
-		_pass_soft_lock = target
-		controlled_player.try_pass_to(target, ball, -1.0, aim_hint, pass_type)
-		return
-	_pass_soft_lock = null
-	# No open mate in cone — soft toss along aim so the action never feels dead.
-	var empty := CraftRouting.empty_cone_toss(aim_hint, pass_type)
-	var toss: Vector3 = empty["toss"]
-	var loft: float = empty["loft"]
-	controlled_player.try_shoot(
-		toss,
-		PASS_IMPULSE_MIN + 0.5,
-		ball,
-		loft,
-		{"pass": true, "charge": 0.25, "pass_type": pass_type}
-	)
+	if shot_pass == null:
+		shot_pass = ShotPassOrchestration.new()
+		shot_pass.bind(self)
+	shot_pass.try_pass()
 
 
 func _best_pass_target(passer: Player, aim_hint: Vector3 = Vector3.ZERO) -> Player:

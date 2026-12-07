@@ -2,8 +2,9 @@ extends RefCounted
 class_name ChargeOrchestration
 
 ## Shot charge begin/tick/cancel/release bookkeeping peeled from MatchController (Arch §7).
-## Owns charge active / held time / pass-suppress flags. MatchController still gates
-## ActionPipeline try_shoot / try_pass and presentation via thin callbacks.
+## Owns charge active / held time / pass-suppress flags. ShotPassOrchestration sequences
+## try_shoot / try_pass after take_release; MatchController still gates ActionPipeline
+## and presentation via thin callbacks.
 ## Zero feel change — extract + delegate only. Does not rewrite ShotCraft math.
 
 ## True while the human is holding a shoot-charge windup.
