@@ -4541,9 +4541,12 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	# Simulate right-stick look nudge via direct offset (Input.get_axis is device-backed).
+	# Full Vector3 assign — `_shoot_goal_aim` forwards to ShootCamPresentation (value type).
 	var stick_before := match_node._shoot_goal_aim
-	match_node._shoot_goal_aim.x = clampf(stick_before.x + 0.35, -Court.GOAL_WIDTH * 0.5, Court.GOAL_WIDTH * 0.5)
-	match_node._shoot_goal_aim.y = clampf(stick_before.y + 0.2, 0.08, Court.GOAL_HEIGHT - 0.05)
+	var stick_aim := stick_before
+	stick_aim.x = clampf(stick_before.x + 0.35, -Court.GOAL_WIDTH * 0.5, Court.GOAL_WIDTH * 0.5)
+	stick_aim.y = clampf(stick_before.y + 0.2, 0.08, Court.GOAL_HEIGHT - 0.05)
+	match_node._shoot_goal_aim = stick_aim
 	match_node._clamp_shoot_goal_aim(shooter.team_id)
 	match_node._update_shoot_cam_and_crosshair()
 	if match_node._shoot_goal_aim.distance_to(stick_before) < 0.05:
@@ -6969,6 +6972,107 @@ func _ready() -> void:
 		match_node._pass_soft_lock == match_node.craft.soft_lock,
 		" ai_on=",
 		ai_home.ai_enabled
+	)
+
+	# --- ChargeOrchestration + ShootCamPresentation (Arch §7 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/charge_orchestration.gd"):
+		push_error("Smoke charge/shoot-cam peel: missing charge_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if not ResourceLoader.exists("res://scripts/gameplay/shoot_cam_presentation.gd"):
+		push_error("Smoke charge/shoot-cam peel: missing shoot_cam_presentation.gd")
+		get_tree().quit(1)
+		return
+	if match_node.charge == null or not (match_node.charge is ChargeOrchestration):
+		push_error("Smoke charge peel: MatchController must own ChargeOrchestration")
+		get_tree().quit(1)
+		return
+	if match_node.shoot_cam == null or not (match_node.shoot_cam is ShootCamPresentation):
+		push_error("Smoke shoot-cam peel: MatchController must own ShootCamPresentation")
+		get_tree().quit(1)
+		return
+	# Forwarded charge flags must track ChargeOrchestration.
+	match_node.charge.cancel()
+	match_node.charge.clear_suppress()
+	match_node.charge.begin()
+	if not match_node._charging or absf(match_node._charge_held_s) > 0.001:
+		push_error("Smoke charge peel: begin() must forward charging/held_s=0")
+		get_tree().quit(1)
+		return
+	# Hold path: press shoot so tick advances held_s (needs a ball-holding player).
+	var peel_carrier: Player = match_node._first_outfield(match_node._home_players)
+	if peel_carrier == null:
+		push_error("Smoke charge peel: need Home outfield")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	match_node._set_controlled(peel_carrier)
+	ball.global_position = peel_carrier.global_position + Vector3(0.3, 1.1, 0.0)
+	if not ball.try_pickup(peel_carrier):
+		push_error("Smoke charge peel: pickup failed")
+		get_tree().quit(1)
+		return
+	peel_carrier.has_ball = true
+	match_node.charge.begin()
+	Input.action_press("shoot")
+	var hold_decision := match_node.charge.tick(0.25, true, peel_carrier)
+	Input.action_release("shoot")
+	if hold_decision != "hold":
+		push_error("Smoke charge peel: tick while shoot held should be hold (got %s)" % hold_decision)
+		get_tree().quit(1)
+		return
+	if absf(match_node._charge_held_s - 0.25) > 0.02:
+		push_error("Smoke charge peel: held_s forward mismatch (%s)" % match_node._charge_held_s)
+		get_tree().quit(1)
+		return
+	if absf(match_node._charge_held_s - match_node.charge.held_s) > 0.001:
+		push_error("Smoke charge peel: _charge_held_s must forward ChargeOrchestration.held_s")
+		get_tree().quit(1)
+		return
+	var was_cancel := match_node.charge.cancel()
+	if not was_cancel or match_node._charging:
+		push_error("Smoke charge peel: cancel must clear forwarded _charging")
+		get_tree().quit(1)
+		return
+	# Pass-suppress latch.
+	match_node.charge.suppress_until_shoot_up()
+	if not match_node._pass_suppress_shoot:
+		push_error("Smoke charge peel: _pass_suppress_shoot must forward")
+		get_tree().quit(1)
+		return
+	match_node.charge.clear_suppress()
+	# ShootCamPresentation: goal-aim forwards + seed/end path.
+	match_node.shoot_cam.clear_goal_aim()
+	if match_node._shoot_goal_aim_active:
+		push_error("Smoke shoot-cam peel: clear_goal_aim must forward inactive")
+		get_tree().quit(1)
+		return
+	var seeded := match_node._seed_shoot_goal_aim()
+	if not match_node._shoot_goal_aim_active or not match_node.shoot_cam.goal_aim_active:
+		push_error("Smoke shoot-cam peel: seed must activate goal aim on helper + forward")
+		get_tree().quit(1)
+		return
+	if seeded.distance_to(match_node.shoot_cam.goal_aim) > 0.01:
+		push_error("Smoke shoot-cam peel: seed return must match ShootCamPresentation.goal_aim")
+		get_tree().quit(1)
+		return
+	if match_node._shoot_goal_aim.distance_to(match_node.shoot_cam.goal_aim) > 0.01:
+		push_error("Smoke shoot-cam peel: _shoot_goal_aim must forward helper")
+		get_tree().quit(1)
+		return
+	match_node._end_shoot_cam_presentation(0.0)
+	match_node._clear_shoot_goal_aim()
+	if match_node._shoot_goal_aim_active or match_node.shoot_cam.goal_aim_active:
+		push_error("Smoke shoot-cam peel: clear after end must deactivate aim")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke ChargeOrchestration+ShootCam OK held=",
+		snappedf(0.25, 0.01),
+		" aim_cleared=",
+		not match_node._shoot_goal_aim_active,
+		" suppress_fwd=true"
 	)
 
 	print("SMOKE_OK")

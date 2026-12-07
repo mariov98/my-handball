@@ -12,6 +12,7 @@ class_name MatchController
 ## Rules: MatchRulesOwnership + WallCue (Arch §14) — HandballRules tick + 3 m wall cue.
 ## Exclusions / set-piece: ExclusionBookkeeping + SetPieceRestart (Arch §14 peel).
 ## Craft: CraftRouting wires PassCraft / ShotCraft / ThrowMotion (Arch §7 peel).
+## Charge / shoot-cam: ChargeOrchestration + ShootCamPresentation (Arch §7 peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
 enum AimMode { FACE, MOUSE_COURT }
@@ -82,6 +83,10 @@ var rules: HandballRules:
 var exclusions: ExclusionBookkeeping
 ## Pass/shoot craft routing — PassCraft / ShotCraft / ThrowMotion wiring (Arch §7).
 var craft: CraftRouting
+## Shot charge begin/tick/cancel/release bookkeeping (Arch §7 peel).
+var charge: ChargeOrchestration
+## Shoot-cam + goal crosshair presentation helper (Arch §7 peel).
+var shoot_cam: ShootCamPresentation
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
@@ -154,16 +159,46 @@ var away_defense_shape: int = 0
 var _bench_select_i: int = 0
 ## Set when rules emit step_taken so the HUD can pulse once.
 var _steps_hud_pulse: bool = false
-## Phase 3 charge-to-shoot.
-var _charging: bool = false
-var _charge_held_s: float = 0.0
+## Phase 3 charge-to-shoot — forwarded to ChargeOrchestration (smoke keeps names).
+var _charging: bool:
+	get:
+		return charge.charging if charge else false
+	set(value):
+		if charge:
+			charge.charging = value
+var _charge_held_s: float:
+	get:
+		return charge.held_s if charge else 0.0
+	set(value):
+		if charge:
+			charge.held_s = value
 ## After a pass steals the hold, ignore shoot until the shoot action is released.
-var _pass_suppress_shoot: bool = false
+var _pass_suppress_shoot: bool:
+	get:
+		return charge.pass_suppress_shoot if charge else false
+	set(value):
+		if charge:
+			charge.pass_suppress_shoot = value
 ## While charging: aim point on the attacked goal plane (stick / mouse move the crosshair).
-var _shoot_goal_aim: Vector3 = Vector3.ZERO
-var _shoot_goal_aim_active: bool = false
+var _shoot_goal_aim: Vector3:
+	get:
+		return shoot_cam.goal_aim if shoot_cam else Vector3.ZERO
+	set(value):
+		if shoot_cam:
+			shoot_cam.goal_aim = value
+var _shoot_goal_aim_active: bool:
+	get:
+		return shoot_cam.goal_aim_active if shoot_cam else false
+	set(value):
+		if shoot_cam:
+			shoot_cam.goal_aim_active = value
 ## Accumulated mouse motion while charging (applied in physics; does not affect shoot release).
-var _shoot_aim_mouse_delta: Vector2 = Vector2.ZERO
+var _shoot_aim_mouse_delta: Vector2:
+	get:
+		return shoot_cam.mouse_delta if shoot_cam else Vector2.ZERO
+	set(value):
+		if shoot_cam:
+			shoot_cam.mouse_delta = value
 ## Pass soft-lock forwarded to CraftRouting (smoke / callers keep `_pass_soft_lock`).
 var _pass_soft_lock: Player:
 	get:
@@ -223,6 +258,8 @@ func _init() -> void:
 	rules_ownership = MatchRulesOwnership.new()
 	exclusions = ExclusionBookkeeping.new()
 	craft = CraftRouting.new()
+	charge = ChargeOrchestration.new()
+	shoot_cam = ShootCamPresentation.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -250,6 +287,10 @@ func _ready() -> void:
 	exclusions.duration_seconds = exclusion_seconds
 	if craft == null:
 		craft = CraftRouting.new()
+	if charge == null:
+		charge = ChargeOrchestration.new()
+	if shoot_cam == null:
+		shoot_cam = ShootCamPresentation.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	if not actions.action_evaluated.is_connected(_on_action_evaluated):
@@ -258,6 +299,8 @@ func _ready() -> void:
 	_collect_players()
 	ball_state.bind(ball)
 	rules_ownership.bind_presentation(self, hud)
+	shoot_cam.bind(self, camera_rig, hud)
+	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -583,18 +626,21 @@ func _apply_input_command(cmd: InputManager.Command) -> void:
 			var shoot_gate := _gate_action(ActionRequest.Kind.SHOOT, controlled_player)
 			if shoot_gate == null or not shoot_gate.should_execute():
 				return
-			_charging = true
-			_charge_held_s = 0.0
+			# Charge bookkeeping lives on ChargeOrchestration.
+			charge.begin()
 			_clear_shoot_goal_aim()
 		InputManager.Intent.SHOOT_RELEASE:
-			_pass_suppress_shoot = false
+			charge.clear_suppress()
 			if _charging:
 				if controlled_player and controlled_player.is_faking():
 					_cancel_charge()
 				else:
 					_release_charged_shot()
 		InputManager.Intent.SHOOT_AIM_MOUSE:
-			_shoot_aim_mouse_delta += cmd.mouse_delta
+			if shoot_cam:
+				shoot_cam.add_mouse_delta(cmd.mouse_delta)
+			else:
+				_shoot_aim_mouse_delta += cmd.mouse_delta
 		_:
 			pass
 
@@ -647,7 +693,7 @@ func _try_fake(kind: int) -> void:
 	_end_controlled_dribble()
 	if _charging:
 		_cancel_charge()
-	_pass_suppress_shoot = true
+	charge.suppress_until_shoot_up()
 	var aim := _aim_direction_for(p)
 	if kind == FakeMotion.Kind.PASS:
 		var target := _best_pass_target(p, aim)
@@ -745,27 +791,25 @@ func _end_controlled_dribble() -> void:
 
 
 func _update_shot_charge(delta: float) -> void:
-	# Clear pass→shoot latch once the shoot button is fully up.
-	if _pass_suppress_shoot and not Input.is_action_pressed("shoot"):
-		_pass_suppress_shoot = false
-	if not _charging:
-		return
-	if match_state != MatchState.LIVE or controlled_player == null or not controlled_player.has_ball:
-		_cancel_charge()
-		return
-	if _pass_suppress_shoot or controlled_player.is_faking():
-		_cancel_charge()
-		return
-	# Keep charging while the shoot action is held (mouse / E / RT).
-	if Input.is_action_pressed("shoot"):
-		_charge_held_s += delta
-		var lob_held := Input.is_action_pressed("lob")
-		var charge_01 := ShotCraft.charge_01(_charge_held_s)
-		var aim := _compute_aim(lob_held)
-		controlled_player.set_shot_charge_motion(charge_01, lob_held, aim)
-	else:
-		# Released outside _unhandled_input (e.g. focus loss) — still fire.
-		_release_charged_shot()
+	# Charge begin/tick/cancel/release bookkeeping lives on ChargeOrchestration.
+	if charge == null:
+		charge = ChargeOrchestration.new()
+	var decision := charge.tick(delta, match_state == MatchState.LIVE, controlled_player)
+	match decision:
+		"idle":
+			return
+		"cancel":
+			_cancel_charge()
+		"hold":
+			var lob_held := Input.is_action_pressed("lob")
+			var charge_01 := ShotCraft.charge_01(_charge_held_s)
+			var aim := _compute_aim(lob_held)
+			controlled_player.set_shot_charge_motion(charge_01, lob_held, aim)
+		"release":
+			# Released outside _unhandled_input (e.g. focus loss) — still fire.
+			_release_charged_shot()
+		_:
+			return
 
 
 func _all_players() -> Array[Player]:
@@ -1125,9 +1169,9 @@ func _update_sub_hud() -> void:
 func _cancel_charge() -> void:
 	# Only snap shoot-cam when we actually abort a charge. Release already
 	# starts a settle (or hands off to wing cine) before ball.released fires.
-	var was_charging := _charging
-	_charging = false
-	_charge_held_s = 0.0
+	if charge == null:
+		charge = ChargeOrchestration.new()
+	var was_charging := charge.cancel()
 	_clear_shoot_goal_aim()
 	if controlled_player:
 		controlled_player.clear_shot_charge_motion()
@@ -1138,14 +1182,17 @@ func _cancel_charge() -> void:
 
 
 func _release_charged_shot() -> void:
+	if charge == null:
+		charge = ChargeOrchestration.new()
 	if not _charging:
 		return
+	# Pass/fake suppress still runs full cancel (motion + shoot-cam snap).
 	if _pass_suppress_shoot:
 		_cancel_charge()
 		return
-	var held := _charge_held_s
-	_charging = false
-	_charge_held_s = 0.0
+	var held := charge.take_release()
+	if held < 0.0:
+		return
 	_try_shoot_charged(held)
 	_clear_shoot_goal_aim()
 
@@ -1159,6 +1206,7 @@ func _try_shoot_charged(held_s: float) -> void:
 	var lob := Input.is_action_pressed("lob")
 	var aim_base := _compute_aim(lob)
 	# Craft math (ShotCraft / ThrowMotion / stamina scatter) lives on CraftRouting.
+	# Charge bookkeeping already cleared by ChargeOrchestration.take_release / begin.
 	var built := CraftRouting.build_charged_shot(
 		controlled_player,
 		held_s,
@@ -1245,7 +1293,7 @@ func _try_pass() -> void:
 	# Harden vs shoot-charge: cancel power hold and suppress shoot until release.
 	if _charging:
 		_cancel_charge()
-	_pass_suppress_shoot = true
+	charge.suppress_until_shoot_up()
 	# Phase D: pass act can still draw a contact foul near 6–9 m (FT, not 7 m).
 	if rules.probe_pass_act_contact(ball, _all_players()):
 		return
@@ -1450,126 +1498,61 @@ func _update_camera_nudge(delta: float) -> void:
 
 ## Shoot cam + goal crosshair while charging (windup / aim). Restores after release/cancel.
 ## Jump-to-shoot: keep close-up + crosshair while airborne with the ball (charge or live aim).
+## Presentation bookkeeping lives on ShootCamPresentation; CameraRig stays MC-owned.
 func _update_shoot_cam_and_crosshair() -> void:
-	if match_state != MatchState.LIVE or controlled_player == null:
-		if hud and hud.has_method("set_goal_crosshair"):
-			hud.set_goal_crosshair(Vector2.ZERO, false)
-		return
-	var has_ball := controlled_player.has_ball
-	var faking := controlled_player.is_faking()
-	var jump_aiming := (
-		has_ball
-		and not faking
-		and controlled_player.jump_shot_active
-		and (_charging or _shoot_goal_aim_active)
+	if shoot_cam == null:
+		shoot_cam = ShootCamPresentation.new()
+		shoot_cam.bind(self, camera_rig, hud)
+		shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
+	shoot_cam.update(
+		match_state == MatchState.LIVE,
+		controlled_player,
+		_charging,
+		get_physics_process_delta_time(),
+		Callable(self, "_compute_aim"),
+		aim_mode == AimMode.MOUSE_COURT
 	)
-	var aiming := (
-		has_ball
-		and not faking
-		and (_charging or jump_aiming)
-	)
-	if not aiming:
-		# Reticle is aim-only; shoot-cam settle may still hold the close-up briefly.
-		if hud and hud.has_method("set_goal_crosshair"):
-			hud.set_goal_crosshair(Vector2.ZERO, false)
-		return
-	_update_shoot_goal_aim(get_physics_process_delta_time())
-	var look := _shoot_goal_aim if _shoot_goal_aim_active else _seed_shoot_goal_aim()
-	if camera_rig:
-		if camera_rig.is_shoot_cam_active():
-			camera_rig.update_shoot_cam_look(look)
-		else:
-			camera_rig.begin_shoot_cam(controlled_player, look)
-	_show_goal_crosshair_at(look)
 
 
 ## Seed / nudge the on-goal aim point from face/mouse, then stick + mouse delta.
 func _update_shoot_goal_aim(delta: float) -> void:
-	if controlled_player == null:
+	if shoot_cam == null:
 		return
-	if not _shoot_goal_aim_active:
-		_seed_shoot_goal_aim()
-	# Right stick / look axes move the crosshair on the goal mouth (nudge is blocked).
-	var stick_x := Input.get_axis("look_left", "look_right")
-	var stick_y := Input.get_axis("look_up", "look_down")
-	if absf(stick_x) < 0.08:
-		stick_x = 0.0
-	if absf(stick_y) < 0.08:
-		stick_y = 0.0
-	if absf(stick_x) > 0.001 or absf(stick_y) > 0.001:
-		_shoot_goal_aim.x += stick_x * shoot_aim_stick_speed * delta
-		# Stick up raises the aim on the mouth.
-		_shoot_goal_aim.y -= stick_y * shoot_aim_stick_speed * delta
-	# Relative mouse motion while charging.
-	if _shoot_aim_mouse_delta.length_squared() > 0.0001:
-		_shoot_goal_aim.x += _shoot_aim_mouse_delta.x * shoot_aim_mouse_sens
-		_shoot_goal_aim.y -= _shoot_aim_mouse_delta.y * shoot_aim_mouse_sens
-		_shoot_aim_mouse_delta = Vector2.ZERO
-	# Absolute mouse ∩ goal plane when Mouse aim mode is on (precise).
-	if aim_mode == AimMode.MOUSE_COURT:
-		var mouse_goal: Variant = _mouse_on_goal_plane(controlled_player.team_id)
-		if typeof(mouse_goal) == TYPE_VECTOR3:
-			_shoot_goal_aim = mouse_goal as Vector3
-	_clamp_shoot_goal_aim(controlled_player.team_id)
+	shoot_cam.update_goal_aim(
+		delta,
+		controlled_player,
+		Callable(self, "_compute_aim"),
+		aim_mode == AimMode.MOUSE_COURT
+	)
 
 
 func _seed_shoot_goal_aim() -> Vector3:
-	var lob := Input.is_action_pressed("lob")
-	# Temporarily ignore goal-aim so seed uses face / mouse-court base.
-	var was_active := _shoot_goal_aim_active
-	_shoot_goal_aim_active = false
-	var aim := _compute_aim(lob)
-	_shoot_goal_aim_active = was_active
-	var from := controlled_player.head_world_position()
-	# Wing + mouth assists before projecting (CraftRouting; same as prior MC path).
-	aim = CraftRouting.seed_goal_aim_direction(controlled_player, aim, from, lob)
-	_shoot_goal_aim = aim_point_on_goal_plane(from, aim, controlled_player.team_id)
-	_shoot_goal_aim = CraftRouting.bias_seed_mouth_height(_shoot_goal_aim, lob)
-	_shoot_goal_aim_active = true
-	_shoot_aim_mouse_delta = Vector2.ZERO
-	return _shoot_goal_aim
+	if shoot_cam == null or controlled_player == null:
+		return Vector3.ZERO
+	return shoot_cam.seed_goal_aim(controlled_player, Callable(self, "_compute_aim"))
 
 
 func _clamp_shoot_goal_aim(team_id: int) -> void:
-	var goal_z := Court.HALF_LENGTH - 0.5 if team_id == 0 else -(Court.HALF_LENGTH - 0.5)
-	var half_w := Court.GOAL_WIDTH * 0.5
-	_shoot_goal_aim.x = clampf(_shoot_goal_aim.x, -half_w, half_w)
-	# Leave a hair under the crossbar so loft / scatter rarely sail out.
-	_shoot_goal_aim.y = clampf(_shoot_goal_aim.y, 0.08, Court.GOAL_HEIGHT - 0.12)
-	_shoot_goal_aim.z = goal_z
+	if shoot_cam:
+		shoot_cam.clamp_goal_aim(team_id)
 
 
 func _clear_shoot_goal_aim() -> void:
-	_shoot_goal_aim_active = false
-	_shoot_aim_mouse_delta = Vector2.ZERO
+	if shoot_cam:
+		shoot_cam.clear_goal_aim()
 
 
 ## Mouse ray ∩ attacked goal plane, clamped to the 3×2 mouth. Null if no hit.
 func _mouse_on_goal_plane(team_id: int) -> Variant:
-	if camera_rig == null or camera_rig.camera == null:
-		return null
-	var cam := camera_rig.camera
-	var mouse := get_viewport().get_mouse_position()
-	var from := cam.project_ray_origin(mouse)
-	var ray_dir := cam.project_ray_normal(mouse)
-	var goal_z := Court.HALF_LENGTH - 0.5 if team_id == 0 else -(Court.HALF_LENGTH - 0.5)
-	if absf(ray_dir.z) < 0.0001:
-		return null
-	var t := (goal_z - from.z) / ray_dir.z
-	if t < 0.05:
-		return null
-	var hit: Vector3 = from + ray_dir * t
-	var half_w := Court.GOAL_WIDTH * 0.5
-	# Only snap when the ray is near the mouth (avoid yanking aim off-screen).
-	if absf(hit.x) > half_w + 0.85 or hit.y < -0.4 or hit.y > Court.GOAL_HEIGHT + 0.85:
-		return null
-	hit.x = clampf(hit.x, -half_w, half_w)
-	hit.y = clampf(hit.y, 0.08, Court.GOAL_HEIGHT - 0.05)
-	hit.z = goal_z
-	return hit
+	if shoot_cam:
+		return shoot_cam.mouse_on_goal_plane(team_id)
+	return null
 
 
 func _end_shoot_cam_presentation(settle_s: float) -> void:
+	if shoot_cam:
+		shoot_cam.end(settle_s)
+		return
 	if hud and hud.has_method("set_goal_crosshair"):
 		hud.set_goal_crosshair(Vector2.ZERO, false)
 	if camera_rig:
@@ -1577,21 +1560,8 @@ func _end_shoot_cam_presentation(settle_s: float) -> void:
 
 
 func _show_goal_crosshair_at(world_point: Vector3) -> void:
-	if hud == null or not hud.has_method("set_goal_crosshair"):
-		return
-	if camera_rig == null or camera_rig.camera == null:
-		hud.set_goal_crosshair(Vector2.ZERO, false)
-		return
-	var cam := camera_rig.camera
-	if cam.is_position_behind(world_point):
-		hud.set_goal_crosshair(Vector2.ZERO, false)
-		return
-	var screen := cam.unproject_position(world_point)
-	var vp := get_viewport().get_visible_rect().size
-	if screen.x < -40.0 or screen.y < -40.0 or screen.x > vp.x + 40.0 or screen.y > vp.y + 40.0:
-		hud.set_goal_crosshair(Vector2.ZERO, false)
-		return
-	hud.set_goal_crosshair(screen, true)
+	if shoot_cam:
+		shoot_cam.show_crosshair_at(world_point)
 
 
 ## Intersect aim ray with the attacked goal plane; clamp to the 3×2 mouth.
