@@ -7586,6 +7586,112 @@ func _ready() -> void:
 		" impulse_fwd=true released=true"
 	)
 
+	# --- DelayedActionQueue (Arch §7 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/delayed_action_queue.gd"):
+		push_error("Smoke delayed queue: missing scripts/gameplay/delayed_action_queue.gd")
+		get_tree().quit(1)
+		return
+	if match_node.delayed_actions == null or not (match_node.delayed_actions is DelayedActionQueue):
+		push_error("Smoke delayed queue: MatchController must own DelayedActionQueue")
+		get_tree().quit(1)
+		return
+	if match_node.actions == null or match_node.actions.delayed_queue != match_node.delayed_actions:
+		push_error("Smoke delayed queue: ActionPipeline.delayed_queue must share MatchController queue")
+		get_tree().quit(1)
+		return
+	if match_node.actions.auto_enqueue_delayed:
+		push_error("Smoke delayed queue: auto_enqueue_delayed must stay false (zero feel)")
+		get_tree().quit(1)
+		return
+	# plant_hold Delayed still HUD-only — evaluate must not enqueue in normal play.
+	var dq := match_node.delayed_actions as DelayedActionQueue
+	dq.clear()
+	var dq_player: Player = match_node._first_outfield(match_node._home_players)
+	if dq_player == null:
+		push_error("Smoke delayed queue: need Home outfield")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	dq_player.jump_shot_active = true
+	dq_player.jump_shot_phase = ShotCraft.JumpPhase.PLANTED
+	var plant_world := {
+		"match_live": true,
+		"ball": ball,
+		"source": ActionRequest.Source.HUMAN,
+		"sim_time_s": 0.0,
+	}
+	var plant_res := match_node.actions.evaluate(ActionRequest.Kind.JUMP, dq_player, plant_world)
+	if plant_res == null or plant_res.status != ActionResult.Status.DELAYED:
+		push_error("Smoke delayed queue: JUMP during plant must be DELAYED")
+		get_tree().quit(1)
+		return
+	if plant_res.reason_code != "plant_hold":
+		push_error("Smoke delayed queue: expected plant_hold reason, got %s" % plant_res.reason_code)
+		get_tree().quit(1)
+		return
+	if not dq.is_empty():
+		push_error("Smoke delayed queue: Delayed plant_hold must not auto-enqueue (zero feel)")
+		get_tree().quit(1)
+		return
+	dq_player.jump_shot_active = false
+	dq_player.jump_shot_phase = ShotCraft.JumpPhase.NONE
+	# Explicit enqueue + tick drain (smoke-only path; normal play keeps allow_drain false).
+	var smoke_req := ActionContextResolver.resolve(ActionRequest.Kind.JUMP, dq_player, plant_world)
+	smoke_req.context["on_floor"] = true
+	smoke_req.context["diving"] = false
+	var delayed_item := ActionResult.delayed(smoke_req, "smoke_defer", "Smoke-only deferred")
+	if not dq.enqueue(delayed_item):
+		push_error("Smoke delayed queue: enqueue(Delayed) must succeed")
+		get_tree().quit(1)
+		return
+	if dq.size() != 1:
+		push_error("Smoke delayed queue: size must be 1 after enqueue")
+		get_tree().quit(1)
+		return
+	# Parked tick (allow_drain false) must keep the entry.
+	var parked := dq.tick(0.016, {"match_live": true, "allow_drain": false})
+	if parked != 0 or dq.size() != 1:
+		push_error("Smoke delayed queue: allow_drain=false must not drain")
+		get_tree().quit(1)
+		return
+	# Drain when context allows — head accepted via ActionPipeline re-validate.
+	var drained := dq.tick(0.016, {"match_live": true, "allow_drain": true})
+	if drained != 1 or not dq.is_empty():
+		push_error("Smoke delayed queue: allow_drain=true must drain accepted JUMP")
+		get_tree().quit(1)
+		return
+	# Interrupt clears pending (pass-cancel / charge-cancel surface).
+	var interrupt_item := ActionResult.delayed(smoke_req, "smoke_interrupt", "Smoke interrupt")
+	dq.enqueue(interrupt_item)
+	var dropped := dq.interrupt("pass_cancel")
+	if dropped != 1 or not dq.is_empty():
+		push_error("Smoke delayed queue: interrupt must clear pending")
+		get_tree().quit(1)
+		return
+	# ShotPassOrchestration pass-cancel charge also interrupts the queue.
+	dq.enqueue(ActionResult.delayed(smoke_req, "smoke_pass_cancel", "Smoke pass cancel"))
+	_smoke_clear_ball(ball)
+	match_node._set_controlled(dq_player)
+	ball.global_position = dq_player.global_position + Vector3(0.3, 1.1, 0.0)
+	if not ball.try_pickup(dq_player):
+		push_error("Smoke delayed queue: pickup for pass-cancel interrupt failed")
+		get_tree().quit(1)
+		return
+	dq_player.has_ball = true
+	match_node.charge.begin()
+	if not match_node._charging:
+		push_error("Smoke delayed queue: charge.begin required for pass-cancel interrupt")
+		get_tree().quit(1)
+		return
+	match_node._try_pass()
+	if not dq.is_empty():
+		push_error("Smoke delayed queue: pass-cancel charge must interrupt DelayedActionQueue")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke DelayedActionQueue OK empty_default=true drain=true interrupt=true pass_cancel=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

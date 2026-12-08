@@ -16,6 +16,7 @@ class_name MatchController
 ## Craft: CraftRouting wires PassCraft / ShotCraft / ThrowMotion (Arch §7 peel).
 ## Charge / shoot-cam: ChargeOrchestration + ShootCamPresentation (Arch §7 peel).
 ## Shot / pass: ShotPassOrchestration sequences try_shoot / try_pass (Arch §7 peel).
+## Delayed: DelayedActionQueue owns Delayed outcomes (Arch §7 peel; HUD-only by default).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -117,6 +118,8 @@ var charge: ChargeOrchestration
 var shoot_cam: ShootCamPresentation
 ## try_shoot / try_pass orchestration — craft release onto Ball (Arch §7 peel).
 var shot_pass: ShotPassOrchestration
+## Delayed ActionRequest queue — tick drain + interrupt (Arch §7 peel; empty in normal play).
+var delayed_actions: DelayedActionQueue
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -295,6 +298,7 @@ func _init() -> void:
 	charge = ChargeOrchestration.new()
 	shoot_cam = ShootCamPresentation.new()
 	shot_pass = ShotPassOrchestration.new()
+	delayed_actions = DelayedActionQueue.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -331,12 +335,19 @@ func _ready() -> void:
 		shoot_cam = ShootCamPresentation.new()
 	if shot_pass == null:
 		shot_pass = ShotPassOrchestration.new()
+	if delayed_actions == null:
+		delayed_actions = DelayedActionQueue.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
 		control_handoff = ControlHandoff.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
+	# Wire Delayed queue into ActionPipeline (auto-enqueue stays off — zero feel).
+	actions.delayed_queue = delayed_actions
+	actions.auto_enqueue_delayed = false
+	if not delayed_actions.on_drain.is_valid():
+		delayed_actions.on_drain = Callable(self, "_on_delayed_drain")
 	if not actions.action_evaluated.is_connected(_on_action_evaluated):
 		actions.action_evaluated.connect(_on_action_evaluated)
 	_spawn_roster()
@@ -741,6 +752,8 @@ func _physics_process(delta: float) -> void:
 	_update_rules_hud()
 	_update_shot_hud()
 	_update_shapes_hud()
+	# Arch §7: DelayedActionQueue tick — allow_drain false keeps normal play HUD-only.
+	_tick_delayed_actions(delta)
 	# Phase D: shoot charge counts as windup for contact fouls near the arc.
 	# Rules tick + wall clear on violation live on MatchRulesOwnership.
 	var windup := _charging and controlled_player != null and controlled_player.has_ball
@@ -1230,6 +1243,9 @@ func _cancel_charge() -> void:
 		hud.set_shot_status(0.0, false, "", false)
 	if was_charging:
 		_end_shoot_cam_presentation(0.0)
+		# Existing interrupt surface (charge abort) also clears Delayed queue.
+		if delayed_actions != null:
+			delayed_actions.interrupt("charge_cancel")
 
 
 func _release_charged_shot() -> void:
@@ -1278,6 +1294,7 @@ func _gate_action(intent: int, player: Player, extra: Dictionary = {}) -> Action
 
 
 ## CTRL-008 lite: surface Rejected / Delayed (and defensive no-ball) on HUD.
+## Delayed does not auto-enqueue here — DelayedActionQueue stays empty in normal play.
 func _on_action_evaluated(result: ActionResult) -> void:
 	if result == null or result.request == null:
 		return
@@ -1294,6 +1311,53 @@ func _on_action_evaluated(result: ActionResult) -> void:
 	_action_feedback_last_code = code
 	_action_feedback_cd = 0.55
 	hud.flash_action_feedback(result)
+
+
+## Arch §7: thin DelayedActionQueue tick. allow_drain stays false in match play
+## so pass/shoot timing is unchanged; smoke may call tick with allow_drain true.
+func _tick_delayed_actions(delta: float) -> void:
+	if delayed_actions == null:
+		delayed_actions = DelayedActionQueue.new()
+		delayed_actions.on_drain = Callable(self, "_on_delayed_drain")
+	if actions != null:
+		actions.delayed_queue = delayed_actions
+	delayed_actions.tick(
+		delta,
+		{
+			"match_live": match_state == MatchState.LIVE,
+			"allow_drain": false,
+		}
+	)
+
+
+## Drain callback — re-validates via ActionPipeline; does not invent craft retries.
+## Returns true to drop the head; false to keep waiting. Normal play never enables
+## allow_drain, so this only runs for explicit / smoke enqueue+tick paths.
+func _on_delayed_drain(result: ActionResult, context: Dictionary) -> bool:
+	if result == null or result.request == null or result.request.player == null:
+		return true
+	if actions == null:
+		return true
+	var intent := result.request.intent_kind
+	var fresh := actions.evaluate(intent, result.request.player, _action_world())
+	if fresh == null:
+		return true
+	if fresh.status == ActionResult.Status.DELAYED:
+		return false
+	# Accepted: optional smoke-only craft via ShotPassOrchestration — gated.
+	if fresh.should_execute() and bool(context.get("smoke_execute", false)):
+		if fresh.request.resolved_kind == ActionRequest.Kind.PASS:
+			if shot_pass == null:
+				shot_pass = ShotPassOrchestration.new()
+				shot_pass.bind(self)
+			shot_pass.try_pass()
+		elif fresh.request.resolved_kind == ActionRequest.Kind.SHOOT:
+			if shot_pass == null:
+				shot_pass = ShotPassOrchestration.new()
+				shot_pass.bind(self)
+			shot_pass.try_shoot()
+	# Rejected / Interrupted / Accepted (no smoke craft) → drain.
+	return true
 
 
 ## Soft pass to best teammate in the aim cone (light lead assist). Never fires a shot.
