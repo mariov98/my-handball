@@ -5,33 +5,34 @@ class_name FoulDetector
 ## Owns windup body-check / head / push-from-behind / clear-chance → FT / 7 m /
 ## exclusion signals. HandballRules keeps tick ownership and emits rule_violation
 ## from structured outcomes. Reuses Court + existing restart/exclusion paths.
+## Reads feel knobs from CompetitionRuleset (defaults = prior hardcoded consts).
 ## Zero feel change — extract + delegate only.
 
-## Defender reach-in / body-check volume while attacker windups near 6–9 m.
-const CONTACT_REACH_M := 1.12
-## Arc band from defending goal end where contact during windup is a foul.
-const FOUL_ARC_MIN_M := 6.0
-const FOUL_ARC_MAX_M := 9.5
-## Clear-chance heuristic: airborne shooter inside this distance → 7 m.
-const CLEAR_CHANCE_DIST_M := 8.0
-## Grounded 1v1 clear-chance inside this distance with behind contact.
-const CLEAR_CHANCE_GROUND_DIST_M := 7.0
-## Brief overlap before whistle — longer = heavier contact weight.
-const CONTACT_HOLD_S := 0.07
-## Dot of defender direction vs carrier facing; ≤ this = behind/side (not front).
-const BEHIND_SIDE_DOT := 0.28
-## Strict behind for push/pull exclusion (front defense must not false-positive).
-const BEHIND_PUSH_DOT := -0.15
-## Head/neck contact uses carrier HeadRegion (Wave 1 anchor) — approx radius.
-const HEAD_CONTACT_M := 0.58
-## Relative approach speed into the head that upgrades touch → hit (red).
-const HEAD_HIT_APPROACH_MPS := 2.45
-## When true, seven_m fouls set warrants_exclusion for MatchController.
-const EXCLUDE_ON_SEVEN_M := true
+## Const aliases → CompetitionRuleset defaults (smoke / docs / HandballRules forwards).
+const CONTACT_REACH_M := CompetitionRuleset.DEFAULT_CONTACT_REACH_M
+const FOUL_ARC_MIN_M := CompetitionRuleset.DEFAULT_FOUL_ARC_MIN_M
+const FOUL_ARC_MAX_M := CompetitionRuleset.DEFAULT_FOUL_ARC_MAX_M
+const CLEAR_CHANCE_DIST_M := CompetitionRuleset.DEFAULT_CLEAR_CHANCE_DIST_M
+const CLEAR_CHANCE_GROUND_DIST_M := CompetitionRuleset.DEFAULT_CLEAR_CHANCE_GROUND_DIST_M
+const CONTACT_HOLD_S := CompetitionRuleset.DEFAULT_CONTACT_HOLD_S
+const BEHIND_SIDE_DOT := CompetitionRuleset.DEFAULT_BEHIND_SIDE_DOT
+const BEHIND_PUSH_DOT := CompetitionRuleset.DEFAULT_BEHIND_PUSH_DOT
+const HEAD_CONTACT_M := CompetitionRuleset.DEFAULT_HEAD_CONTACT_M
+const HEAD_HIT_APPROACH_MPS := CompetitionRuleset.DEFAULT_HEAD_HIT_APPROACH_MPS
+const EXCLUDE_ON_SEVEN_M := CompetitionRuleset.DEFAULT_EXCLUDE_ON_SEVEN_M
+
+## Shared competition profile (HandballRules / MatchRulesOwnership bind this).
+var ruleset: CompetitionRuleset
 
 ## Shot windup vs pass act (set by HandballRules.set_windup).
 var windup_is_shot: bool = false
 var _contact_timers: Dictionary = {} ## defender instance_id -> float
+
+
+func _rs() -> CompetitionRuleset:
+	if ruleset == null:
+		ruleset = CompetitionRuleset.sandbox_defaults()
+	return ruleset
 
 
 func clear_timers() -> void:
@@ -57,7 +58,7 @@ func tick(
 	for key in _contact_timers.keys():
 		if int(key) != id:
 			_contact_timers.erase(key)
-	if t < CONTACT_HOLD_S:
+	if t < _rs().contact_hold_s:
 		return {}
 	return emit_contact_foul(carrier, fouler, free_throw_spot)
 
@@ -74,7 +75,7 @@ func evaluate(
 		return {}
 	if not instant:
 		var id := fouler.get_instance_id()
-		_contact_timers[id] = CONTACT_HOLD_S
+		_contact_timers[id] = _rs().contact_hold_s
 	return emit_contact_foul(carrier, fouler, free_throw_spot)
 
 
@@ -83,6 +84,7 @@ func find_contact_fouler(carrier: Player, players: Array[Player]) -> Player:
 		return null
 	var best: Player = null
 	var best_d := INF
+	var reach := _rs().contact_reach_m
 	for p in players:
 		if p == null or p == carrier or p.is_goalkeeper:
 			continue
@@ -92,7 +94,7 @@ func find_contact_fouler(carrier: Player, players: Array[Player]) -> Player:
 		if p.excluded or p.on_bench:
 			continue
 		var d := _planar_distance(carrier.global_position, p.global_position)
-		if d > CONTACT_REACH_M:
+		if d > reach:
 			continue
 		if d < best_d:
 			best_d = d
@@ -106,6 +108,7 @@ func emit_contact_foul(
 	fouler: Player,
 	free_throw_spot: Callable
 ) -> Dictionary:
+	var rs := _rs()
 	var award := carrier.team_id
 	var dist_goal := _dist_to_defend_goal(carrier.global_position, 1 - carrier.team_id)
 	var behind_side := is_contact_from_behind_or_side(carrier, fouler)
@@ -122,19 +125,19 @@ func emit_contact_foul(
 	var clear_air := (
 		windup_is_shot
 		and airborne_shot
-		and dist_goal <= CLEAR_CHANCE_DIST_M
+		and dist_goal <= rs.clear_chance_dist_m
 		and behind_side
 	)
 	var clear_ground := (
 		windup_is_shot
 		and not airborne_shot
-		and dist_goal <= CLEAR_CHANCE_GROUND_DIST_M
+		and dist_goal <= rs.clear_chance_ground_dist_m
 		and behind_push
 	)
 	# Illegal defense in the crease during a shot windup near goal → 7 m (approx).
 	var illegal_area_def := (
 		windup_is_shot
-		and dist_goal <= CLEAR_CHANCE_DIST_M
+		and dist_goal <= rs.clear_chance_dist_m
 		and Court.in_goal_area(fouler.global_position, 1 - carrier.team_id)
 	)
 	var clear_chance := clear_air or clear_ground or illegal_area_def
@@ -194,7 +197,7 @@ func emit_contact_foul(
 			award,
 			Court.seven_meter_spot(1 - award),
 			fouler,
-			EXCLUDE_ON_SEVEN_M,
+			rs.exclude_on_seven_m,
 			false,
 			"clear_chance"
 		)
@@ -227,23 +230,25 @@ func emit_contact_foul(
 func in_attack_foul_zone(pos: Vector3, attack_team_id: int) -> bool:
 	var defend_team := 1 - attack_team_id
 	var dist := _dist_to_defend_goal(pos, defend_team)
+	var rs := _rs()
 	# Allow head-contact fouls slightly deeper / wider; zone still centers on 6–9 m.
-	return dist >= FOUL_ARC_MIN_M - 0.4 and dist <= FOUL_ARC_MAX_M + 0.6
+	return dist >= rs.foul_arc_min_m - 0.4 and dist <= rs.foul_arc_max_m + 0.6
 
 
 func is_contact_from_behind_or_side(carrier: Player, defender: Player) -> bool:
-	return _facing_dot_to_defender(carrier, defender) <= BEHIND_SIDE_DOT
+	return _facing_dot_to_defender(carrier, defender) <= _rs().behind_side_dot
 
 
 ## Stricter behind heuristic for push/pull exclusion (R3.7) — front defense stays clean.
 func is_contact_from_behind(carrier: Player, defender: Player) -> bool:
-	return _facing_dot_to_defender(carrier, defender) <= BEHIND_PUSH_DOT
+	return _facing_dot_to_defender(carrier, defender) <= _rs().behind_push_dot
 
 
 ## Uses carrier HeadRegion (Wave 1). Returns "" | "touch" | "hit".
 func head_contact_severity(carrier: Player, fouler: Player) -> String:
 	if carrier == null or fouler == null:
 		return ""
+	var rs := _rs()
 	var head := carrier.get_head_region() if carrier.has_method("get_head_region") else null
 	var head_pos: Vector3
 	if head != null:
@@ -254,7 +259,7 @@ func head_contact_severity(carrier: Player, fouler: Player) -> String:
 	var reach := fouler.global_position + Vector3(0.0, 1.55, 0.0)
 	var d := reach.distance_to(head_pos)
 	var planar := _planar_distance(carrier.global_position, fouler.global_position)
-	if d > HEAD_CONTACT_M and not (planar <= 0.55 and absf(reach.y - head_pos.y) <= 0.4):
+	if d > rs.head_contact_m and not (planar <= 0.55 and absf(reach.y - head_pos.y) <= 0.4):
 		return ""
 	# Approach speed into the head upgrades touch → violent hit (red).
 	# Positive = fouler closing on the head relative to the carrier.
@@ -268,7 +273,7 @@ func head_contact_severity(carrier: Player, fouler: Player) -> String:
 		or fouler.velocity.y > 1.4
 		or fouler.diving
 	)
-	if approach >= HEAD_HIT_APPROACH_MPS or airborne_fouler:
+	if approach >= rs.head_hit_approach_mps or airborne_fouler:
 		return "hit"
 	return "touch"
 

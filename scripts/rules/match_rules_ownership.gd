@@ -5,16 +5,37 @@ class_name MatchRulesOwnership
 ## Exclusion park/return → ExclusionBookkeeping; set-piece routing → SetPieceRestart.
 ## Async restart freeze / give-ball → RestartOrchestration; control → ControlHandoff.
 ## Contact foul heuristics → FoulDetector (owned by HandballRules).
+## CompetitionRuleset holds sandbox rule tunables (defaults = prior hardcoded feel).
 ## MatchController remains scene owner for craft, input, HUD/camera nodes.
 ## Extract + delegate only — zero feel change.
 
+var ruleset: CompetitionRuleset
 var rules: HandballRules
 var wall_cue: WallCue
 
 
 func _init() -> void:
+	ruleset = CompetitionRuleset.sandbox_defaults()
 	rules = HandballRules.new()
+	rules.set_ruleset(ruleset)
 	wall_cue = WallCue.new()
+
+
+func ensure_ruleset() -> CompetitionRuleset:
+	if ruleset == null:
+		ruleset = CompetitionRuleset.sandbox_defaults()
+	if rules == null:
+		rules = HandballRules.new()
+	rules.set_ruleset(ruleset)
+	return ruleset
+
+
+## Replace the shared profile and push it into HandballRules / FoulDetector.
+func set_ruleset(rs: CompetitionRuleset) -> void:
+	ruleset = rs if rs else CompetitionRuleset.sandbox_defaults()
+	if rules == null:
+		rules = HandballRules.new()
+	rules.set_ruleset(ruleset)
 
 
 func bind_presentation(parent: Node3D, hud: CanvasLayer = null) -> void:
@@ -42,10 +63,21 @@ func tick_live(delta: float, ball: Ball, players: Array, windup_active: bool) ->
 
 ## Refresh 3 m wall cue for a restart (or clear if this code has no wall).
 func begin_wall_for_code(code: String, spot: Vector3, awarding_team_id: int) -> void:
-	if Formations.uses_three_meter_wall(code):
-		begin_wall(spot, Formations.three_meter_wall_gap(code), awarding_team_id)
+	var gap := wall_gap_for_code(code)
+	if gap > 0.0:
+		begin_wall(spot, gap, awarding_team_id)
 	else:
 		clear_wall()
+
+
+## CompetitionRuleset-backed wall / hold-back gap for a restart code (0 = none).
+func wall_gap_for_code(code: String) -> float:
+	var rs := ensure_ruleset()
+	if Formations.is_free_throw_code(code):
+		return rs.wall_gap_m
+	if code == "throw_in" or code == "goal_throw":
+		return rs.restart_gap_m
+	return 0.0
 
 
 func begin_wall(spot: Vector3, gap: float, awarding_team_id: int) -> void:

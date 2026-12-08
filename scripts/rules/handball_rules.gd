@@ -5,6 +5,7 @@ class_name HandballRules
 ## ExclusionBookkeeping + SetPieceRestart peel park/return + set-piece routing;
 ## RestartOrchestration + ControlHandoff peel freeze/give-ball/resume + team control.
 ## FoulDetector peels windup contact → FT / 7 m / exclusion signals (Arch §14).
+## CompetitionRuleset holds sandbox rule tunables (defaults = prior hardcoded feel).
 ## Tracks steps, passive, OOB, goal-area violations and reports when they fire.
 ## Phase B: 3 s hold + dribble stream (step/hold reset on catch) + double-dribble lite.
 ## Phase C: IHF-inspired passive hybrid — progress/tempo warns, then pass-count.
@@ -19,14 +20,15 @@ signal step_taken(steps: int)
 ## Fired on every floor plant while holding (incl. reception-zero). For pivot teaching.
 signal foot_planted(steps: int, reception_zero: bool)
 
-const MAX_STEPS := 3
+## Const aliases → CompetitionRuleset defaults (smoke / docs). Runtime reads ruleset.
+const MAX_STEPS := CompetitionRuleset.DEFAULT_MAX_STEPS
 ## Planar distance per counted foot-plant while carrying. Slightly longer gait so
 ## a full drive (~3 plants) feels fair before the pass/shoot decision.
-const STEP_LENGTH_M := 1.8
+const STEP_LENGTH_M := CompetitionRuleset.DEFAULT_STEP_LENGTH_M
 ## Below this planar speed the carrier is pivoting / stopped — no new steps.
-const MOVE_SPEED_MPS := 0.75
+const MOVE_SPEED_MPS := CompetitionRuleset.DEFAULT_MOVE_SPEED_MPS
 ## Must stay slow this long before pivot locks (filters stick noise).
-const STOP_SETTLE_S := 0.1
+const STOP_SETTLE_S := CompetitionRuleset.DEFAULT_STOP_SETTLE_S
 ## Pivot foot identity for 3-step teaching (−1 none, 0 left, 1 right).
 const PIVOT_NONE := -1
 const PIVOT_LEFT := 0
@@ -34,41 +36,43 @@ const PIVOT_RIGHT := 1
 ## Passive v2 (IHF-inspired hybrid): stall without progress → warn; after warn,
 ## whistle on Nth same-team receive without a shot attempt. N=5 mirrors IHF
 ## (max 4 passes, whistle on 5th receive). Progress only delays/resets the warn.
-const PASSIVE_WARN_S := 7.0
+const PASSIVE_WARN_S := CompetitionRuleset.DEFAULT_PASSIVE_WARN_S
 ## Deprecated wall-clock turnover — kept for smoke/docs that still reference it.
 ## Post-warn enforcement is receive-count (PASSIVE_MAX_RECEIVES), not this timer.
-const PASSIVE_TURNOVER_S := 11.0
-const PASSIVE_PROGRESS_M := 1.5
+const PASSIVE_TURNOVER_S := CompetitionRuleset.DEFAULT_PASSIVE_TURNOVER_S
+const PASSIVE_PROGRESS_M := CompetitionRuleset.DEFAULT_PASSIVE_PROGRESS_M
 ## IHF-like: whistle on the 5th team receive after the forewarning signal.
-const PASSIVE_MAX_RECEIVES := 5
+const PASSIVE_MAX_RECEIVES := CompetitionRuleset.DEFAULT_PASSIVE_MAX_RECEIVES
 ## Brief grace so jump-shot landings / brush of the arc don't spam fouls.
-const GOAL_AREA_GRACE_S := 0.22
-const OOB_COOLDOWN_S := 0.4
+const GOAL_AREA_GRACE_S := CompetitionRuleset.DEFAULT_GOAL_AREA_GRACE_S
+const OOB_COOLDOWN_S := CompetitionRuleset.DEFAULT_OOB_COOLDOWN_S
 ## IHF-ish: hold ≤ 3 s without dribble / pass / shot.
-const HOLD_MAX_S := 3.0
-const HOLD_WARN_S := 2.4
+const HOLD_MAX_S := CompetitionRuleset.DEFAULT_HOLD_MAX_S
+const HOLD_WARN_S := CompetitionRuleset.DEFAULT_HOLD_WARN_S
 ## Soft assist: auto-start a legal dribble before the 3 s whistle (Wave 4 / R3.2).
-const HOLD_ASSIST_S := 2.55
+const HOLD_ASSIST_S := CompetitionRuleset.DEFAULT_HOLD_ASSIST_S
 ## Soft assist: auto-dribble when on the last counted step (Wave 4 / R3.3).
-const STEPS_ASSIST_AT := 3
+const STEPS_ASSIST_AT := CompetitionRuleset.DEFAULT_STEPS_ASSIST_AT
 ## Master switch for hold/step auto-dribble helpers (never forces a double-dribble).
-const AUTO_DRIBBLE_ASSIST := true
+const AUTO_DRIBBLE_ASSIST := CompetitionRuleset.DEFAULT_AUTO_DRIBBLE_ASSIST
 
-## Phase D / Wave 4 contact knobs — owned by FoulDetector; forwarded for smoke / docs.
-const CONTACT_REACH_M := FoulDetector.CONTACT_REACH_M
-const FOUL_ARC_MIN_M := FoulDetector.FOUL_ARC_MIN_M
-const FOUL_ARC_MAX_M := FoulDetector.FOUL_ARC_MAX_M
-const CLEAR_CHANCE_DIST_M := FoulDetector.CLEAR_CHANCE_DIST_M
-const CLEAR_CHANCE_GROUND_DIST_M := FoulDetector.CLEAR_CHANCE_GROUND_DIST_M
-const CONTACT_HOLD_S := FoulDetector.CONTACT_HOLD_S
-const BEHIND_SIDE_DOT := FoulDetector.BEHIND_SIDE_DOT
-const BEHIND_PUSH_DOT := FoulDetector.BEHIND_PUSH_DOT
-const HEAD_CONTACT_M := FoulDetector.HEAD_CONTACT_M
-const HEAD_HIT_APPROACH_MPS := FoulDetector.HEAD_HIT_APPROACH_MPS
-const EXCLUDE_ON_SEVEN_M := FoulDetector.EXCLUDE_ON_SEVEN_M
+## Phase D / Wave 4 contact knobs — CompetitionRuleset / FoulDetector; forwarded for smoke.
+const CONTACT_REACH_M := CompetitionRuleset.DEFAULT_CONTACT_REACH_M
+const FOUL_ARC_MIN_M := CompetitionRuleset.DEFAULT_FOUL_ARC_MIN_M
+const FOUL_ARC_MAX_M := CompetitionRuleset.DEFAULT_FOUL_ARC_MAX_M
+const CLEAR_CHANCE_DIST_M := CompetitionRuleset.DEFAULT_CLEAR_CHANCE_DIST_M
+const CLEAR_CHANCE_GROUND_DIST_M := CompetitionRuleset.DEFAULT_CLEAR_CHANCE_GROUND_DIST_M
+const CONTACT_HOLD_S := CompetitionRuleset.DEFAULT_CONTACT_HOLD_S
+const BEHIND_SIDE_DOT := CompetitionRuleset.DEFAULT_BEHIND_SIDE_DOT
+const BEHIND_PUSH_DOT := CompetitionRuleset.DEFAULT_BEHIND_PUSH_DOT
+const HEAD_CONTACT_M := CompetitionRuleset.DEFAULT_HEAD_CONTACT_M
+const HEAD_HIT_APPROACH_MPS := CompetitionRuleset.DEFAULT_HEAD_HIT_APPROACH_MPS
+const EXCLUDE_ON_SEVEN_M := CompetitionRuleset.DEFAULT_EXCLUDE_ON_SEVEN_M
 ## Approx ready-window for a 7 m taker before sandbox turnover (Wave 4 / R3.11).
-const SEVEN_M_READY_LIMIT_S := 5.0
+const SEVEN_M_READY_LIMIT_S := CompetitionRuleset.DEFAULT_SEVEN_M_READY_LIMIT_S
 
+## Shared competition profile (defaults = prior hardcoded sandbox numbers).
+var ruleset: CompetitionRuleset
 ## Contact foul detector (Arch §14 peel) — windup FT / 7 m / exclusion signals.
 var foul_detector: FoulDetector
 
@@ -124,7 +128,23 @@ var _windup_is_shot: bool = false
 
 
 func _init() -> void:
+	ruleset = CompetitionRuleset.sandbox_defaults()
 	foul_detector = FoulDetector.new()
+	foul_detector.ruleset = ruleset
+
+
+func _rs() -> CompetitionRuleset:
+	if ruleset == null:
+		ruleset = CompetitionRuleset.sandbox_defaults()
+	return ruleset
+
+
+## Bind a shared CompetitionRuleset (MatchRulesOwnership / MatchController exports).
+func set_ruleset(rs: CompetitionRuleset) -> void:
+	ruleset = rs if rs else CompetitionRuleset.sandbox_defaults()
+	if foul_detector == null:
+		foul_detector = FoulDetector.new()
+	foul_detector.ruleset = ruleset
 
 
 func reset_possession_tracking() -> void:
@@ -159,7 +179,7 @@ func begin_lockout() -> void:
 
 func end_lockout() -> void:
 	_lockout = false
-	_oob_cooldown = OOB_COOLDOWN_S
+	_oob_cooldown = _rs().oob_cooldown_s
 
 
 ## Call each frame from MatchController: shoot charge and/or pass act.
@@ -168,6 +188,7 @@ func set_windup(active: bool, is_shot: bool = true) -> void:
 	_windup_is_shot = is_shot if active else false
 	if foul_detector == null:
 		foul_detector = FoulDetector.new()
+		foul_detector.ruleset = _rs()
 	foul_detector.windup_is_shot = _windup_is_shot
 	if not active:
 		foul_detector.clear_timers()
@@ -220,7 +241,7 @@ func on_pickup(player: Player) -> void:
 	# After warn: each same-team receive counts; whistle on Nth (IHF-like).
 	if _passive_warned:
 		_passive_receives += 1
-		if _passive_receives >= PASSIVE_MAX_RECEIVES:
+		if _passive_receives >= _rs().passive_max_receives:
 			var spot := Court.clamp_to_court_xz(player.global_position, 1.0)
 			spot = _free_throw_spot(spot, 1 - player.team_id)
 			rule_violation.emit(
@@ -297,7 +318,7 @@ func get_passive_receives() -> int:
 
 
 func get_passive_max_receives() -> int:
-	return PASSIVE_MAX_RECEIVES
+	return _rs().passive_max_receives
 
 
 func get_hold_timer() -> float:
@@ -305,7 +326,7 @@ func get_hold_timer() -> float:
 
 
 func get_hold_remaining() -> float:
-	return maxf(0.0, HOLD_MAX_S - _hold_timer)
+	return maxf(0.0, _rs().hold_max_s - _hold_timer)
 
 
 func is_hold_warned() -> bool:
@@ -322,14 +343,14 @@ func has_caught_dribble() -> bool:
 
 ## True when a soft assist may legally start a dribble (not after gather).
 func can_auto_dribble(player: Player) -> bool:
-	if not AUTO_DRIBBLE_ASSIST or not enabled or _lockout:
+	if not _rs().auto_dribble_assist or not enabled or _lockout:
 		return false
 	if player == null or player.is_goalkeeper:
 		return false
 	if _is_dribbling or player.dribbling or _dribble_caught:
 		return false
-	var near_hold := _hold_timer >= HOLD_ASSIST_S
-	var near_steps := _steps >= STEPS_ASSIST_AT
+	var near_hold := _hold_timer >= _rs().hold_assist_s
+	var near_steps := _steps >= _rs().steps_assist_at
 	return near_hold or near_steps
 
 
@@ -464,10 +485,10 @@ func _tick_hold(delta: float, carrier: Player) -> bool:
 		_hold_warned = false
 		return false
 	_hold_timer += delta
-	if _hold_timer >= HOLD_WARN_S and not _hold_warned:
+	if _hold_timer >= _rs().hold_warn_s and not _hold_warned:
 		_hold_warned = true
 		rule_warning.emit("hold", "3 seconds — pass, shoot, or dribble")
-	if _hold_timer >= HOLD_MAX_S:
+	if _hold_timer >= _rs().hold_max_s:
 		var spot := Court.clamp_to_court_xz(carrier.global_position, 1.0)
 		spot = _free_throw_spot(spot, 1 - carrier.team_id)
 		rule_violation.emit(
@@ -517,9 +538,9 @@ func _tick_steps(delta: float, carrier: Player) -> bool:
 	if moved > 0.02:
 		planar_speed = maxf(planar_speed, moved / maxf(delta, 0.001))
 
-	if planar_speed < MOVE_SPEED_MPS:
+	if planar_speed < _rs().move_speed_mps:
 		_stop_timer += delta
-		if _stop_timer >= STOP_SETTLE_S:
+		if _stop_timer >= _rs().stop_settle_s:
 			# Pivot / stand: fair reset of the gait accumulator only — taken
 			# steps stay (IHF: you don't get fresh steps from stopping).
 			_pivoting = true
@@ -535,8 +556,8 @@ func _tick_steps(delta: float, carrier: Player) -> bool:
 		return false
 
 	_step_accum += moved
-	while _step_accum >= STEP_LENGTH_M:
-		_step_accum -= STEP_LENGTH_M
+	while _step_accum >= _rs().step_length_m:
+		_step_accum -= _rs().step_length_m
 		# Reception zero: first plant after catch is free (catch / land pattern).
 		if _reception_zero_pending:
 			_reception_zero_pending = false
@@ -545,10 +566,10 @@ func _tick_steps(delta: float, carrier: Player) -> bool:
 		_steps += 1
 		_register_plant(true)
 		step_taken.emit(_steps)
-		if _steps == MAX_STEPS and not _steps_warned:
+		if _steps == _rs().max_steps and not _steps_warned:
 			_steps_warned = true
 			rule_warning.emit("steps", "Last step — pass, shoot, or dribble")
-		if _steps > MAX_STEPS:
+		if _steps > _rs().max_steps:
 			var spot := Court.clamp_to_court_xz(carrier.global_position, 1.0)
 			# Free-throw style: keep restart outside the 6 m if near goal.
 			spot = _free_throw_spot(spot, 1 - carrier.team_id)
@@ -602,14 +623,14 @@ func _tick_passive(delta: float, carrier: Player) -> bool:
 	# Progress toward goal only delays / resets the *warning* (pre-signal).
 	# After warn, only a shot attempt (or new attack / GK) clears passive.
 	if not _passive_warned:
-		if dist < _passive_best_dist - PASSIVE_PROGRESS_M:
+		if dist < _passive_best_dist - _rs().passive_progress_m:
 			_passive_best_dist = dist
 			_passive_timer = 0.0
 			return false
 		if _passive_best_dist == INF:
 			_passive_best_dist = dist
 		_passive_timer += delta
-		if _passive_timer >= PASSIVE_WARN_S:
+		if _passive_timer >= _rs().passive_warn_s:
 			_passive_warned = true
 			_passive_receives = 0
 			rule_warning.emit("passive", "Passive (lite) — shoot within pass limit")
@@ -690,7 +711,7 @@ func _tick_goal_areas(delta: float, players: Array[Player], carrier: Player) -> 
 		var id := p.get_instance_id()
 		var t: float = float(_area_timers.get(id, 0.0)) + delta
 		_area_timers[id] = t
-		if t < GOAL_AREA_GRACE_S:
+		if t < _rs().goal_area_grace_s:
 			continue
 
 		var award := 1 - p.team_id
@@ -727,6 +748,7 @@ func _tick_contact(delta: float, carrier: Player, players: Array[Player]) -> boo
 	# Contact heuristics live on FoulDetector; HandballRules applies the outcome.
 	if foul_detector == null:
 		foul_detector = FoulDetector.new()
+		foul_detector.ruleset = _rs()
 	foul_detector.windup_is_shot = _windup_is_shot
 	var outcome := foul_detector.tick(
 		delta, carrier, players, Callable(self, "_free_throw_spot")
@@ -738,6 +760,7 @@ func _tick_contact(delta: float, carrier: Player, players: Array[Player]) -> boo
 func _evaluate_contact(carrier: Player, players: Array[Player], instant: bool) -> bool:
 	if foul_detector == null:
 		foul_detector = FoulDetector.new()
+		foul_detector.ruleset = _rs()
 	foul_detector.windup_is_shot = _windup_is_shot
 	var outcome := foul_detector.evaluate(
 		carrier, players, Callable(self, "_free_throw_spot"), instant
