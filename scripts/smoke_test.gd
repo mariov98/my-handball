@@ -7411,6 +7411,93 @@ func _ready() -> void:
 		" shared=true"
 	)
 
+	# --- Formations ↔ CompetitionRuleset (Arch §14 further peel) ---
+	if Formations.ruleset != rs:
+		push_error("Smoke Formations ruleset: Formations must share MatchController CompetitionRuleset")
+		get_tree().quit(1)
+		return
+	if (
+		absf(Formations.wall_gap_m() - rs.wall_gap_m) > 0.001
+		or absf(Formations.restart_gap_m() - rs.restart_gap_m) > 0.001
+		or absf(Formations.WALL_GAP_M - CompetitionRuleset.DEFAULT_WALL_GAP_M) > 0.001
+		or absf(Formations.RESTART_GAP_M - CompetitionRuleset.DEFAULT_RESTART_GAP_M) > 0.001
+	):
+		push_error("Smoke Formations ruleset: gap getters/consts must match CompetitionRuleset")
+		get_tree().quit(1)
+		return
+	if absf(Formations.three_meter_wall_gap("traveling") - rs.wall_gap_m) > 0.001:
+		push_error("Smoke Formations ruleset: FT three_meter_wall_gap must read ruleset.wall_gap_m")
+		get_tree().quit(1)
+		return
+	if absf(Formations.three_meter_wall_gap("throw_in") - rs.restart_gap_m) > 0.001:
+		push_error("Smoke Formations ruleset: throw_in three_meter_wall_gap must read ruleset.restart_gap_m")
+		get_tree().quit(1)
+		return
+	if absf(Formations.three_meter_wall_gap("goal_throw") - rs.restart_gap_m) > 0.001:
+		push_error("Smoke Formations ruleset: goal_throw three_meter_wall_gap must read ruleset.restart_gap_m")
+		get_tree().quit(1)
+		return
+	if Formations.three_meter_wall_gap("seven_m") != 0.0:
+		push_error("Smoke Formations ruleset: seven_m must not use 3 m wall gap")
+		get_tree().quit(1)
+		return
+	# Runtime read: bump gaps briefly, prove Formations + ownership follow, then restore.
+	var prev_wall := rs.wall_gap_m
+	var prev_restart := rs.restart_gap_m
+	rs.wall_gap_m = prev_wall + 0.4
+	rs.restart_gap_m = prev_restart + 0.3
+	if (
+		absf(Formations.wall_gap_m() - rs.wall_gap_m) > 0.001
+		or absf(Formations.three_meter_wall_gap("foul") - rs.wall_gap_m) > 0.001
+		or absf(match_node.rules_ownership.wall_gap_for_code("foul") - rs.wall_gap_m) > 0.001
+		or absf(Formations.three_meter_wall_gap("throw_in") - rs.restart_gap_m) > 0.001
+		or absf(match_node.rules_ownership.wall_gap_for_code("throw_in") - rs.restart_gap_m) > 0.001
+	):
+		push_error("Smoke Formations ruleset: Formations + ownership must follow live ruleset gaps")
+		get_tree().quit(1)
+		return
+	rs.wall_gap_m = prev_wall
+	rs.restart_gap_m = prev_restart
+	# Set-piece wall slot still holds defenders ≥ ruleset wall gap from the spot.
+	var wall_spot := Vector3(0.0, 0.0, 11.0)
+	var wall_def: Player = null
+	for p in match_node._away_players:
+		if p != null and not p.is_goalkeeper and not p.on_bench and not p.excluded:
+			wall_def = p
+			break
+	if wall_def == null:
+		push_error("Smoke Formations ruleset: need an Away outfield for wall slot check")
+		get_tree().quit(1)
+		return
+	var wall_slot := Formations.set_piece_slot(wall_def, "traveling", 0, wall_spot, null)
+	var wall_planar := Vector3(wall_slot.x - wall_spot.x, 0.0, wall_slot.z - wall_spot.z).length()
+	if wall_planar + 0.05 < Formations.wall_gap_m():
+		push_error(
+			"Smoke Formations ruleset: FT wall slot must stay ≥ wall_gap_m (got %s < %s)"
+			% [wall_planar, Formations.wall_gap_m()]
+		)
+		get_tree().quit(1)
+		return
+	var throw_in_spot := Vector3(10.0, 0.0, 0.0)
+	var throw_in_slot := Formations.set_piece_slot(wall_def, "throw_in", 0, throw_in_spot, null)
+	var throw_in_planar := Vector3(
+		throw_in_slot.x - throw_in_spot.x, 0.0, throw_in_slot.z - throw_in_spot.z
+	).length()
+	if throw_in_planar + 0.05 < Formations.restart_gap_m():
+		push_error(
+			"Smoke Formations ruleset: throw-in opponent slot must stay ≥ restart_gap_m (got %s < %s)"
+			% [throw_in_planar, Formations.restart_gap_m()]
+		)
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke Formations+CompetitionRuleset OK wall=",
+		Formations.wall_gap_m(),
+		" restart_gap=",
+		Formations.restart_gap_m(),
+		" shared=true slot_ok=true"
+	)
+
 	# --- ShotPassOrchestration (Arch §7 peel) ---
 	if not ResourceLoader.exists("res://scripts/gameplay/shot_pass_orchestration.gd"):
 		push_error("Smoke shot/pass peel: missing scripts/gameplay/shot_pass_orchestration.gd")

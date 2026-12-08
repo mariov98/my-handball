@@ -6,6 +6,7 @@ class_name MatchRulesOwnership
 ## Async restart freeze / give-ball → RestartOrchestration; control → ControlHandoff.
 ## Contact foul heuristics → FoulDetector (owned by HandballRules).
 ## CompetitionRuleset holds sandbox rule tunables (defaults = prior hardcoded feel).
+## Formations reads the same profile for wall / restart hold-back gaps.
 ## MatchController remains scene owner for craft, input, HUD/camera nodes.
 ## Extract + delegate only — zero feel change.
 
@@ -18,6 +19,7 @@ func _init() -> void:
 	ruleset = CompetitionRuleset.sandbox_defaults()
 	rules = HandballRules.new()
 	rules.set_ruleset(ruleset)
+	Formations.set_ruleset(ruleset)
 	wall_cue = WallCue.new()
 
 
@@ -27,15 +29,17 @@ func ensure_ruleset() -> CompetitionRuleset:
 	if rules == null:
 		rules = HandballRules.new()
 	rules.set_ruleset(ruleset)
+	Formations.set_ruleset(ruleset)
 	return ruleset
 
 
-## Replace the shared profile and push it into HandballRules / FoulDetector.
+## Replace the shared profile and push it into HandballRules / FoulDetector / Formations.
 func set_ruleset(rs: CompetitionRuleset) -> void:
 	ruleset = rs if rs else CompetitionRuleset.sandbox_defaults()
 	if rules == null:
 		rules = HandballRules.new()
 	rules.set_ruleset(ruleset)
+	Formations.set_ruleset(ruleset)
 
 
 func bind_presentation(parent: Node3D, hud: CanvasLayer = null) -> void:
