@@ -113,6 +113,7 @@ func try_shoot_charged(held_s: float) -> void:
 ## Soft pass to best teammate in the aim cone (light lead assist). Never fires a shot.
 ## Pass types: flat (default) · bounce (hold B / D-pad Left) · lob (hold F / LT).
 ## Preserves pass-cancels-charge + suppress-until-shoot-up via ChargeOrchestration.
+## Pass-cancel also interrupts DelayedActionQueue (existing interrupt surface only).
 func try_pass() -> void:
 	if _host == null:
 		return
@@ -128,6 +129,7 @@ func try_pass() -> void:
 	if bool(_host.get("_charging")):
 		if _host.has_method("_cancel_charge"):
 			_host.call("_cancel_charge")
+		_interrupt_delayed("pass_cancel")
 	charge.suppress_until_shoot_up()
 	# Phase D: pass act can still draw a contact foul near 6–9 m (FT, not 7 m).
 	var rules: HandballRules = _host.get("rules") as HandballRules
@@ -175,3 +177,12 @@ func try_pass() -> void:
 		loft,
 		{"pass": true, "charge": 0.25, "pass_type": pass_type}
 	)
+
+
+## Clear pending Delayed entries when pass cancels a charge (existing interrupt).
+func _interrupt_delayed(reason_code: String) -> void:
+	if _host == null:
+		return
+	var q: DelayedActionQueue = _host.get("delayed_actions") as DelayedActionQueue
+	if q != null:
+		q.interrupt(reason_code)
