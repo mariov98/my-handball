@@ -1,6 +1,6 @@
 # MyHandball
 
-Desktop handball prototype built with **Godot 4.3** (GDScript). Phases **0–5** are in: sandbox → mini match → rules → GK/shot craft → tactics → presentation. **Phase A** deepens soft pass circulation; **Phase B** adds **dribble** (hold V / R3) with procedural bounce, a **3-second hold** clock, step reset on dribble catch, and double-dribble lite; **Phase C** remounts **passive play** as an IHF-inspired hybrid (progress warn → pass-count); **Phase D** adds **contact lite** (bump → free throw, clear-chance heuristic → **7 m**, optional **2-min exclusion**); **Phase E** adds **attack/defense shape presets** (Wide/Crash · Flat/OneUp); **Phase F** adds **movement craft** (jump-shot state, flat/bounce/lob passes, GK angle-cut + outlet, catch settle); **Phase G** expands to a **full 7** on court (LW/LB/CB/RB/RW/Pivot + GK) with **stamina** and **dead-ball substitutions** (+2 bench). Playability pass: **auto-control** the Home ball carrier, **realistic kickoff** (defense on 6 m / offense pre-mid), and **IHF court lines**. **Wave 5** makes roles feel distinct: attack width + role drives, ball-side marking with help/cover, and off-ball show / cut / pivot seal / clear-out. **Scale:** 1 Godot unit = 1 metre. The playing court is 40 × 20, goals are 3 × 2, and a standing player is about **1.90 m** (a small fraction of the 20 m width). Lines sit on the wood: goal lines, sidelines, center line (no center circle — indoor handball does not use one), 6 m goal-area D, dashed 9 m free-throw line, 1 m 7 m mark, and a short 4 m goalkeeper line. The court lies on a hall floor with walls and a ceiling, and each team’s substitutes sit on a bench outside the sideline. Still engine primitives (modular body parts hair→feet, no Mixamo).
+Desktop handball prototype built with **Godot 4.3** (GDScript). Phases **0–5** are in: sandbox → mini match → rules → GK/shot craft → tactics → presentation. **Phase A** deepens soft pass circulation; **Phase B** adds **dribble** (hold V / R3) with procedural bounce, a **3-second hold** clock, step reset on dribble catch, and double-dribble lite; **Phase C** remounts **passive play** as an IHF-inspired hybrid (progress warn → pass-count); **Phase D** adds **contact lite** (bump → free throw, clear-chance heuristic → **7 m**, optional **2-min exclusion**); **Phase E** adds **attack/defense shape presets** (Wide/Crash · Flat/OneUp); **Phase F** adds **movement craft** (jump-shot state, flat/bounce/lob passes, GK angle-cut + outlet, catch settle); **Phase G** expands to a **full 7** on court (LW/LB/CB/RB/RW/Pivot + GK) with **stamina** and **dead-ball substitutions** (+2 bench). Playability pass: **auto-control** the Home ball carrier, **realistic kickoff** (defense on 6 m / offense pre-mid), and **IHF court lines**. **Wave 5** makes roles feel distinct: attack width + role drives, ball-side marking with help/cover, and off-ball show / cut / pivot seal / clear-out. **Scale:** 1 Godot unit = 1 metre. The playing court is 40 × 20, goals are 3 × 2, and a standing player is about **1.90 m** (a small fraction of the 20 m width). Lines sit on the wood: goal lines, sidelines, center line (no center circle — indoor handball does not use one), 6 m goal-area D, dashed 9 m free-throw line, 1 m 7 m mark, and a short 4 m goalkeeper line. The court lies on a hall floor with walls and a ceiling, and each team’s substitutes sit on a bench outside the sideline. **GFX-M1:** reusable skinned humanoid (`assets/characters/CHR_Player_Base.glb`, Quaternius CC0) with Skeleton3D idle/run/jump + Fist.R ball attach; modular parts remain pose/foul proxies.
 
 ## Requirements (Windows)
 
@@ -235,10 +235,18 @@ Readability and juice **without** reworking gameplay systems. Engine materials +
 
 ### Intentional skips (Phase 5)
 
-- No Mixamo / custom humanoid rigs or animation retargeting (prefer polished capsules).
-- No Asset Store shopping / custom modeling pipeline.
+- No full kit editor / stadium crowd polish (see visual-graphics GFX-M4–M5).
 - No career / sim depth (Phase 6).
 - Trail is mesh dots (not GPU particles) so headless / llvmpipe smoke stays green.
+
+### GFX-M1 player visual (post Phase 5)
+
+| Feature | How it feels in play |
+|---------|----------------------|
+| **Skinned silhouette** | Quaternius Casual_Male glTF (CC0) replaces cubic-only look; kit tint by team color. |
+| **Skeleton + clips** | Idle / Walk / Run / Jump from the imported AnimationPlayer. |
+| **Ball attach** | Possessed ball follows `Fist.R` via BoneAttachment `HandR`. |
+| **Pose proxies** | Modular hair→feet nodes stay for throw/fake/GK craft + foul regions until GFX-M3. |
 
 ## Phase 4 — tactics lite (still in)
 
@@ -323,20 +331,22 @@ Defaults are short for feel-testing. In the Match scene inspector (or in `script
 ## Project layout
 
 ```
-scenes/court/     court.tscn
-scenes/actors/    player.tscn, ball.tscn
-scenes/main/      main.tscn (run/main_scene — Play Match / Training / Quit)
-scenes/match/     match.tscn, camera_rig.tscn
-scenes/ui/        hud.tscn
-scripts/          match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
+assets/characters/  CHR_Player_Base.glb (Quaternius CC0) + LICENSE.md
+scenes/court/       court.tscn
+scenes/actors/      player.tscn, ball.tscn
+scenes/main/        main.tscn (run/main_scene — Play Match / Training / Quit)
+scenes/match/       match.tscn, camera_rig.tscn
+scenes/ui/          hud.tscn
+scripts/            match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
+  visuals/          SkinnedPlayerVisual (GFX-M1 Skeleton3D path)
   scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
-  simulation/     MatchSimulation, MatchPlayState, PlayerRegistry, BallState, RestartOrchestration, events, stats
-  gameplay/       InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + ShotPassOrchestration + ControlHandoff
-  ai/             UtilityEvaluator, AiConfigure
-  tactics/        Formations (wall/restart gaps ← CompetitionRuleset), TacticalCoordinator
-  rules/          HandballRules, FoulDetector, CompetitionRuleset, MatchRulesOwnership, WallCue, ExclusionBookkeeping, SetPieceRestart
-  players/        PlayerDefinition, PlayerRuntimeState
-resources/        players sample .tres; rules/default_competition_ruleset.tres; materials / physics (reserved)
+  simulation/       MatchSimulation, MatchPlayState, PlayerRegistry, BallState, RestartOrchestration, events, stats
+  gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + ShotPassOrchestration + ControlHandoff
+  ai/               UtilityEvaluator, AiConfigure
+  tactics/          Formations (wall/restart gaps ← CompetitionRuleset), TacticalCoordinator
+  rules/            HandballRules, FoulDetector, CompetitionRuleset, MatchRulesOwnership, WallCue, ExclusionBookkeeping, SetPieceRestart
+  players/          PlayerDefinition, PlayerRuntimeState
+resources/          players sample .tres; rules/default_competition_ruleset.tres; materials / physics (reserved)
 ```
 
 ## Manual test checklist
@@ -435,8 +445,22 @@ resources/        players sample .tres; rules/default_competition_ruleset.tres; 
 godot --path . -- --smoke
 ```
 
-Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat).
+Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1** skinned Skeleton3D assert.
+
+Headless / CI tip: prefer `--rendering-driver opengl3` under `xvfb-run` when Vulkan is unavailable.
+
+## Visual checklist (GFX)
+
+See Project store doc `docs/visual-graphics-requirements-v1.md` for the full graphics/modelling bar. Sandbox status:
+
+- [x] GFX-M1 basic prototype (court/ball/cam + one skinned player path)
+- [~] GFX-M2 player animation (idle/run/jump + hand attach; landing/sprint polish open)
+- [ ] GFX-M3 handball action clips synced to craft
+- [ ] GFX-M4 arena presentation
+- [ ] GFX-M5 kit / appearance customization
 
 ## License
 
-All rights reserved unless otherwise noted by the repository owner.
+Game code and original assets: all rights reserved unless otherwise noted by the repository owner.
+
+**Third-party character:** `assets/characters/CHR_Player_Base.glb` is from Quaternius **Ultimate Animated Character Pack** (Casual_Male), licensed **CC0 1.0** — see `assets/characters/LICENSE.md`.
