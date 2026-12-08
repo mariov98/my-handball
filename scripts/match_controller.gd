@@ -12,6 +12,7 @@ class_name MatchController
 ## Rules: MatchRulesOwnership + WallCue (Arch §14) — HandballRules tick + 3 m wall cue.
 ## Exclusions / set-piece: ExclusionBookkeeping + SetPieceRestart (Arch §14 peel).
 ## Fouls: FoulDetector contact ladder under HandballRules (Arch §14 peel).
+## Ruleset: CompetitionRuleset holds sandbox rule tunables (Arch §14 peel).
 ## Craft: CraftRouting wires PassCraft / ShotCraft / ThrowMotion (Arch §7 peel).
 ## Charge / shoot-cam: ChargeOrchestration + ShootCamPresentation (Arch §7 peel).
 ## Shot / pass: ShotPassOrchestration sequences try_shoot / try_pass (Arch §7 peel).
@@ -46,14 +47,30 @@ const LOOP_PROGRESS_EPS_M := 0.85
 @export var hud_path: NodePath
 @export var player_scene: PackedScene
 ## Sandbox default: 2 minutes per half. Raise toward 1800 for full IHF halves later.
-@export var period_length_seconds: float = 120.0
-@export var periods_total: int = 2
+## Mirrored into CompetitionRuleset so rules systems read one profile.
+@export var period_length_seconds: float = 120.0:
+	set(value):
+		period_length_seconds = value
+		_sync_ruleset_exports_if_ready()
+@export var periods_total: int = 2:
+	set(value):
+		periods_total = value
+		_sync_ruleset_exports_if_ready()
 ## Phase D: 2-min exclusion lite duration (match-clock seconds). Tunable.
-@export var exclusion_seconds: float = 120.0
+@export var exclusion_seconds: float = 120.0:
+	set(value):
+		exclusion_seconds = value
+		_sync_ruleset_exports_if_ready()
 ## When true, clear-chance → 7 m also benches the fouler for exclusion_seconds.
-@export var exclusion_on_seven_m: bool = true
+@export var exclusion_on_seven_m: bool = true:
+	set(value):
+		exclusion_on_seven_m = value
+		_sync_ruleset_exports_if_ready()
 ## Wave 4: soft auto-dribble near 3 s / last step when legal (never double-dribble).
-@export var auto_dribble_assist: bool = true
+@export var auto_dribble_assist: bool = true:
+	set(value):
+		auto_dribble_assist = value
+		_sync_ruleset_exports_if_ready()
 ## Metres per second on the goal mouth for full stick deflection while charging.
 @export var shoot_aim_stick_speed: float = 2.4
 ## Metres per pixel of mouse motion on the goal mouth while charging.
@@ -83,6 +100,13 @@ var rules: HandballRules:
 	set(value):
 		if rules_ownership:
 			rules_ownership.rules = value
+## Shared competition profile — inspector @exports mirror into this on ready.
+var competition_ruleset: CompetitionRuleset:
+	get:
+		return rules_ownership.ensure_ruleset() if rules_ownership else null
+	set(value):
+		if rules_ownership:
+			rules_ownership.set_ruleset(value)
 ## Phase D exclusion park/return + red-card DQ bookkeeping (Arch §14).
 var exclusions: ExclusionBookkeeping
 ## Pass/shoot craft routing — PassCraft / ShotCraft / ThrowMotion wiring (Arch §7).
@@ -295,9 +319,10 @@ func _ready() -> void:
 		input_manager = InputManager.new()
 	if rules_ownership == null:
 		rules_ownership = MatchRulesOwnership.new()
+	_apply_exports_to_ruleset()
 	if exclusions == null:
 		exclusions = ExclusionBookkeeping.new()
-	exclusions.duration_seconds = exclusion_seconds
+	exclusions.duration_seconds = competition_ruleset.exclusion_seconds if competition_ruleset else exclusion_seconds
 	if craft == null:
 		craft = CraftRouting.new()
 	if charge == null:
@@ -529,6 +554,7 @@ func _wire_rules() -> void:
 		rules_ownership.bind_presentation(self, hud)
 	elif hud != null:
 		rules_ownership.set_hud(hud)
+	_apply_exports_to_ruleset()
 	ball.picked_up.connect(_on_ball_picked_up)
 	ball.released.connect(_on_ball_released)
 	rules.rule_warning.connect(_on_rule_warning)
@@ -539,6 +565,27 @@ func _wire_rules() -> void:
 	for p in _all_players():
 		if not p.block_attempted.is_connected(_on_block_attempted):
 			p.block_attempted.connect(_on_block_attempted)
+
+
+## Mirror MatchController @export tunables into the shared CompetitionRuleset.
+## Defaults already match; this preserves inspector workflows without feel change.
+func _apply_exports_to_ruleset() -> void:
+	if rules_ownership == null:
+		rules_ownership = MatchRulesOwnership.new()
+	var rs := rules_ownership.ensure_ruleset()
+	rs.period_length_seconds = period_length_seconds
+	rs.periods_total = periods_total
+	rs.exclusion_seconds = exclusion_seconds
+	rs.exclude_on_seven_m = exclusion_on_seven_m
+	rs.auto_dribble_assist = auto_dribble_assist
+	if exclusions:
+		exclusions.duration_seconds = rs.exclusion_seconds
+
+
+func _sync_ruleset_exports_if_ready() -> void:
+	if not is_node_ready() or rules_ownership == null:
+		return
+	_apply_exports_to_ruleset()
 
 
 ## Arch §10 / SIM-006: GK save outcomes feed the typed event log.
@@ -1993,6 +2040,7 @@ func _begin_wall_cue(spot: Vector3, gap: float, awarding_team_id: int) -> void:
 	if rules_ownership == null:
 		rules_ownership = MatchRulesOwnership.new()
 		rules_ownership.bind_presentation(self, hud)
+		_apply_exports_to_ruleset()
 	rules_ownership.begin_wall(spot, gap, awarding_team_id)
 
 
@@ -2040,7 +2088,12 @@ func _tick_seven_m_ready(delta: float) -> void:
 		return
 	if _charging:
 		return
-	if _seven_m_timer < HandballRules.SEVEN_M_READY_LIMIT_S:
+	var seven_limit := (
+		competition_ruleset.seven_m_ready_limit_s
+		if competition_ruleset
+		else HandballRules.SEVEN_M_READY_LIMIT_S
+	)
+	if _seven_m_timer < seven_limit:
 		return
 	_clear_seven_m_ready()
 	var defend := 1 - _seven_m_award_team
@@ -2077,28 +2130,34 @@ func _update_rules_hud() -> void:
 			if drib_now or not carrying:
 				if drib_now:
 					ball.carrier.clear_pivot_foot()
+		var max_steps := (
+			competition_ruleset.max_steps if competition_ruleset else HandballRules.MAX_STEPS
+		)
 		hud.set_steps_status(
 			rules.get_steps(),
-			HandballRules.MAX_STEPS,
+			max_steps,
 			rules.is_steps_warned(),
 			carrying,
 			pulse,
 			pivot_label
 		)
 	if hud.has_method("set_hold_status"):
+		var hold_max := (
+			competition_ruleset.hold_max_s if competition_ruleset else HandballRules.HOLD_MAX_S
+		)
 		if carrying:
 			var drib := rules.is_dribbling() or (ball.carrier != null and ball.carrier.dribbling)
 			# Wave 4: AUTO pip when soft assist started the bounce stream.
 			hud.set_hold_status(
 				rules.get_hold_remaining(),
-				HandballRules.HOLD_MAX_S,
+				hold_max,
 				true,
 				drib,
 				rules.is_hold_warned(),
 				rules.last_dribble_was_assist and drib
 			)
 		else:
-			hud.set_hold_status(0.0, HandballRules.HOLD_MAX_S, false, false, false, false)
+			hud.set_hold_status(0.0, hold_max, false, false, false, false)
 	if not hud.has_method("set_rules_status"):
 		return
 	# Passive (lite) stays readable during a pass flight after the warn.
@@ -2132,7 +2191,12 @@ func _update_rules_hud() -> void:
 				})
 		hud.set_exclusion_status(excl_rows)
 	if _seven_m_live:
-		var left := maxf(0.0, HandballRules.SEVEN_M_READY_LIMIT_S - _seven_m_timer)
+		var seven_max := (
+			competition_ruleset.seven_m_ready_limit_s
+			if competition_ruleset
+			else HandballRules.SEVEN_M_READY_LIMIT_S
+		)
+		var left := maxf(0.0, seven_max - _seven_m_timer)
 		parts.append("7m %.0fs" % left)
 	if parts.is_empty() and not carrying:
 		hud.set_rules_status("")

@@ -7300,6 +7300,117 @@ func _ready() -> void:
 		bool(seven_out.get("warrants_exclusion", false))
 	)
 
+	# --- CompetitionRuleset (Arch §14 peel) ---
+	if not ResourceLoader.exists("res://scripts/rules/competition_ruleset.gd"):
+		push_error("Smoke ruleset peel: missing scripts/rules/competition_ruleset.gd")
+		get_tree().quit(1)
+		return
+	if match_node.competition_ruleset == null or not (match_node.competition_ruleset is CompetitionRuleset):
+		push_error("Smoke ruleset peel: MatchController must expose CompetitionRuleset")
+		get_tree().quit(1)
+		return
+	if match_node.rules == null or match_node.rules.ruleset == null:
+		push_error("Smoke ruleset peel: HandballRules must own CompetitionRuleset")
+		get_tree().quit(1)
+		return
+	if match_node.rules.foul_detector == null or match_node.rules.foul_detector.ruleset == null:
+		push_error("Smoke ruleset peel: FoulDetector must share CompetitionRuleset")
+		get_tree().quit(1)
+		return
+	var rs := match_node.competition_ruleset as CompetitionRuleset
+	if rs != match_node.rules.ruleset or rs != match_node.rules.foul_detector.ruleset:
+		push_error("Smoke ruleset peel: MatchRulesOwnership / HandballRules / FoulDetector must share one ruleset")
+		get_tree().quit(1)
+		return
+	# Fresh defaults must equal prior hardcoded sandbox feel (zero feel change).
+	# Live match ruleset may have inspector/smoke mirrors (e.g. exclusion_seconds=3).
+	var fresh := CompetitionRuleset.sandbox_defaults()
+	if (
+		fresh.max_steps != 3
+		or absf(fresh.hold_max_s - 3.0) > 0.001
+		or absf(fresh.hold_warn_s - 2.4) > 0.001
+		or absf(fresh.passive_warn_s - 7.0) > 0.001
+		or fresh.passive_max_receives != 5
+		or absf(fresh.contact_hold_s - 0.07) > 0.001
+		or absf(fresh.contact_reach_m - 1.12) > 0.001
+		or absf(fresh.clear_chance_dist_m - 8.0) > 0.001
+		or absf(fresh.clear_chance_ground_dist_m - 7.0) > 0.001
+		or absf(fresh.seven_m_ready_limit_s - 5.0) > 0.001
+		or absf(fresh.exclusion_seconds - 120.0) > 0.001
+		or absf(fresh.wall_gap_m - 3.2) > 0.001
+		or absf(fresh.restart_gap_m - 3.0) > 0.001
+		or fresh.exclude_on_seven_m != true
+		or fresh.auto_dribble_assist != true
+		or absf(fresh.wall_gap_m - Formations.WALL_GAP_M) > 0.001
+		or absf(fresh.restart_gap_m - Formations.RESTART_GAP_M) > 0.001
+	):
+		push_error("Smoke ruleset peel: CompetitionRuleset defaults must match prior hardcoded constants")
+		get_tree().quit(1)
+		return
+	if (
+		absf(HandballRules.HOLD_MAX_S - CompetitionRuleset.DEFAULT_HOLD_MAX_S) > 0.001
+		or absf(FoulDetector.CONTACT_HOLD_S - CompetitionRuleset.DEFAULT_CONTACT_HOLD_S) > 0.001
+		or HandballRules.MAX_STEPS != CompetitionRuleset.DEFAULT_MAX_STEPS
+	):
+		push_error("Smoke ruleset peel: HandballRules / FoulDetector consts must alias CompetitionRuleset defaults")
+		get_tree().quit(1)
+		return
+	# Live feel knobs that smoke does not rewrite must still match defaults.
+	if (
+		rs.max_steps != fresh.max_steps
+		or absf(rs.hold_max_s - fresh.hold_max_s) > 0.001
+		or absf(rs.wall_gap_m - fresh.wall_gap_m) > 0.001
+		or absf(rs.restart_gap_m - fresh.restart_gap_m) > 0.001
+		or absf(rs.contact_hold_s - fresh.contact_hold_s) > 0.001
+	):
+		push_error("Smoke ruleset peel: live ruleset feel knobs drifted from defaults")
+		get_tree().quit(1)
+		return
+	# Inspector mirrors: flipping MC export must reach FoulDetector via shared ruleset.
+	var prev_excl := match_node.exclusion_on_seven_m
+	match_node.exclusion_on_seven_m = false
+	if rs.exclude_on_seven_m != false:
+		push_error("Smoke ruleset peel: exclusion_on_seven_m export must sync into CompetitionRuleset")
+		get_tree().quit(1)
+		return
+	match_node.exclusion_on_seven_m = prev_excl
+	if rs.exclude_on_seven_m != prev_excl:
+		push_error("Smoke ruleset peel: failed to restore exclusion_on_seven_m on ruleset")
+		get_tree().quit(1)
+		return
+	# HandballRules reads ruleset at runtime (hold remaining uses hold_max_s).
+	match_node.rules._hold_timer = 1.0
+	var hold_left := match_node.rules.get_hold_remaining()
+	if absf(hold_left - (rs.hold_max_s - 1.0)) > 0.001:
+		push_error(
+			"Smoke ruleset peel: get_hold_remaining must use ruleset hold_max_s, got %s" % hold_left
+		)
+		get_tree().quit(1)
+		return
+	if match_node.rules_ownership == null:
+		push_error("Smoke ruleset peel: MatchRulesOwnership missing")
+		get_tree().quit(1)
+		return
+	if absf(match_node.rules_ownership.wall_gap_for_code("traveling") - rs.wall_gap_m) > 0.001:
+		push_error("Smoke ruleset peel: FT wall_gap_for_code must read ruleset.wall_gap_m")
+		get_tree().quit(1)
+		return
+	if absf(match_node.rules_ownership.wall_gap_for_code("throw_in") - rs.restart_gap_m) > 0.001:
+		push_error("Smoke ruleset peel: throw_in wall_gap_for_code must read ruleset.restart_gap_m")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke CompetitionRuleset OK hold=",
+		rs.hold_max_s,
+		" steps=",
+		rs.max_steps,
+		" wall=",
+		rs.wall_gap_m,
+		" restart_gap=",
+		rs.restart_gap_m,
+		" shared=true"
+	)
+
 	# --- ShotPassOrchestration (Arch §7 peel) ---
 	if not ResourceLoader.exists("res://scripts/gameplay/shot_pass_orchestration.gd"):
 		push_error("Smoke shot/pass peel: missing scripts/gameplay/shot_pass_orchestration.gd")
