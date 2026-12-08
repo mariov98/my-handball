@@ -1,9 +1,9 @@
 extends CharacterBody3D
 class_name Player
 
-## Modular primitive outfield / GK (Wave 1 body anchors). Controlled player receives
-## match input; AI teammates chase/block. Collision stays a capsule; visuals are
-## named parts (hair→feet) so anims and foul regions have real anchors.
+## Outfield / GK athlete. Collision stays a capsule; Wave 1 modular parts remain
+## pose / foul / smoke anchors. GFX-M1 adds a reusable Skeleton3D visual path
+## (Quaternius CC0 glTF) for idle/run/jump + Fist.R ball attach.
 ## Phase 3: GK dive/track, outfield block volume for contested shots.
 ## Phase 4: formation-aware off-ball slots (wing / backcourt / pivot-ish).
 ## Wave 5: role-distinct drive/mark/support (show, cut, seal, clear-out).
@@ -294,6 +294,11 @@ const PIVOT_RING_COLOR := Color(0.98, 0.78, 0.28, 0.55)
 @onready var ball_attach: Marker3D = $BallAttach
 @onready var pickup_area: Area3D = $PickupArea
 
+## GFX-M1 skinned silhouette (Skeleton3D + AnimationPlayer). Modular proxies stay.
+var _skinned: SkinnedPlayerVisual
+## When true, modular MeshInstance3Ds are hidden; skinned mesh is the silhouette.
+var use_skinned_visual: bool = true
+
 
 func _ready() -> void:
 	start_position = global_position
@@ -304,6 +309,7 @@ func _ready() -> void:
 	add_to_group("players")
 	_ensure_body_parts()
 	_ensure_craft_nodes()
+	_ensure_skinned_visual()
 	_apply_team_material()
 	_apply_bench_visual()
 	pickup_area.body_entered.connect(_on_pickup_body_entered)
@@ -311,6 +317,15 @@ func _ready() -> void:
 		_save_area.body_entered.connect(_on_save_body_entered)
 	if _block_area:
 		_block_area.body_entered.connect(_on_block_body_entered)
+
+
+## GFX-M1: true when the reusable Skeleton3D character path is active.
+func uses_skinned_visual() -> bool:
+	return use_skinned_visual and _skinned != null and _skinned.uses_skeleton()
+
+
+func skinned_visual() -> SkinnedPlayerVisual:
+	return _skinned
 
 
 func _physics_process(delta: float) -> void:
@@ -513,6 +528,7 @@ func _physics_process(delta: float) -> void:
 			velocity.y = 0.0
 	_tick_throw_motion(delta)
 	_update_locomotion_anim(delta, planar.length())
+	_update_skinned_locomotion(planar.length())
 	_apply_pivot_plant_visual(delta, planar.length())
 	_update_arm_pose(delta)
 	_apply_throw_pose(delta)
@@ -2226,7 +2242,12 @@ func get_head_region() -> Area3D:
 
 ## Live head center for shoot-cam close-up (falls back to rest height).
 func head_world_position() -> Vector3:
-	if _head != null and is_instance_valid(_head):
+	if uses_skinned_visual() and _skinned != null and _skinned.skeleton() != null:
+		var sk := _skinned.skeleton()
+		var head_idx := sk.find_bone("Head")
+		if head_idx >= 0:
+			return sk.global_transform * sk.get_bone_global_pose(head_idx).origin
+	if _head != null and is_instance_valid(_head) and _head.visible:
 		return _head.global_position
 	var region := get_head_region()
 	if region != null and is_instance_valid(region):
@@ -2536,6 +2557,9 @@ func _cache_body_refs() -> void:
 	_forearm_r = _upper_body.get_node_or_null("ForearmR") as MeshInstance3D if _upper_body else null
 	_hand_l = _upper_body.get_node_or_null("HandL") as MeshInstance3D if _upper_body else null
 	_hand_r = _upper_body.get_node_or_null("HandR") as MeshInstance3D if _upper_body else null
+	if _hand_r == null and _upper_body:
+		# GFX-M1 renames modular HandR → HandR_Proxy when skinned Fist.R owns HandR.
+		_hand_r = _upper_body.get_node_or_null("HandR_Proxy") as MeshInstance3D
 	_leg_l = get_node_or_null("LegL") as Node3D
 	_leg_r = get_node_or_null("LegR") as Node3D
 	_shin_l = _leg_l.get_node_or_null("ShinL") as Node3D if _leg_l else null
@@ -2726,12 +2750,77 @@ func _wire_ball_attach_to_hand() -> void:
 		ball_attach = Marker3D.new()
 		ball_attach.name = "BallAttach"
 		add_child(ball_attach)
+	if uses_skinned_visual() and _skinned != null and _skinned.hand_node() != null:
+		# Prefer Fist.R BoneAttachment (named HandR) when skinned path is live.
+		var skinned_hand := _skinned.hand_node()
+		if ball_attach.get_parent() != skinned_hand:
+			ball_attach.reparent(skinned_hand)
+		ball_attach.position = Vector3(0.02, 0.02, 0.08)
+		return
 	if _hand_r == null:
 		return
 	if ball_attach.get_parent() != _hand_r:
 		ball_attach.reparent(_hand_r)
 	# Slight forward/out offset from hand center so the ball reads in the palm.
 	ball_attach.position = Vector3(0.02, 0.02, 0.10)
+
+
+func _ensure_skinned_visual() -> void:
+	if not use_skinned_visual:
+		return
+	if _skinned == null:
+		_skinned = SkinnedPlayerVisual.new()
+		_skinned.name = "SkinnedVisual"
+		add_child(_skinned)
+	_skinned.setup()
+	if not _skinned.uses_skeleton():
+		_skinned.queue_free()
+		_skinned = null
+		return
+	# Modular HandR keeps pose API; rename so find_child("HandR") hits the bone attach.
+	if _hand_r != null and _hand_r.name == "HandR":
+		_hand_r.name = "HandR_Proxy"
+	# Reparent after _ready tree mutations settle (avoid busy remove_child).
+	call_deferred("_wire_ball_attach_to_hand")
+	_set_modular_meshes_visible(false)
+
+
+func _set_modular_meshes_visible(vis: bool) -> void:
+	# Keep control / pivot rings; hide primitive silhouette when skinned is shown.
+	var keep := {}
+	if _control_ring:
+		keep[_control_ring.get_instance_id()] = true
+	if _pivot_ring:
+		keep[_pivot_ring.get_instance_id()] = true
+	for node in find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi == null:
+			continue
+		if _skinned != null and _skinned.is_ancestor_of(mi):
+			continue
+		if keep.has(mi.get_instance_id()):
+			continue
+		mi.visible = vis
+
+
+func _update_skinned_locomotion(speed: float) -> void:
+	if not uses_skinned_visual():
+		return
+	var force_idle := (
+		on_bench or excluded or diving
+		or throw_motion_active or fake_active
+		or (jump_shot_active and has_ball)
+		or (is_goalkeeper and gk_stance != GkMotion.Stance.IDLE)
+	)
+	var airborne := not (is_on_floor() or (global_position.y < 0.2 and velocity.y <= 0.8))
+	if velocity.y > 0.9:
+		airborne = true
+	_skinned.set_locomotion(speed, airborne, force_idle)
+	# SitDown when benched if the clip exists.
+	if (on_bench or excluded) and _skinned.animation_player() != null:
+		var ap := _skinned.animation_player()
+		if ap.has_animation("SitDown"):
+			_skinned.play_clip("SitDown")
 
 
 func _ensure_legs_and_feet() -> void:
@@ -3061,6 +3150,8 @@ func _update_control_indicator(_delta: float) -> void:
 
 func _apply_team_material() -> void:
 	_cache_body_refs()
+	if uses_skinned_visual() and _skinned:
+		_skinned.apply_kit_tint(body_color)
 	if _mesh == null:
 		return
 	# Kit torso — matte fabric, no robot glow.
@@ -3147,11 +3238,16 @@ func _apply_team_material() -> void:
 
 
 func _apply_torso_yaw(delta: float) -> void:
-	if _upper_body == null or on_bench or excluded or diving:
+	if on_bench or excluded or diving:
 		return
-	# Soft return toward offset (Wave 2 will drive offset during windup).
 	var target := _torso_yaw_offset
-	_upper_body.rotation.y = lerp_angle(_upper_body.rotation.y, target, 1.0 - exp(-10.0 * delta))
+	var blend := 1.0 - exp(-10.0 * delta)
+	# Soft return toward offset (Wave 2 will drive offset during windup).
+	if _upper_body:
+		_upper_body.rotation.y = lerp_angle(_upper_body.rotation.y, target, blend)
+	# Skinned silhouette yaws with the same torso offset so windup still reads.
+	if uses_skinned_visual() and _skinned:
+		_skinned.rotation.y = lerp_angle(_skinned.rotation.y, target, blend)
 
 
 func _apply_bench_visual() -> void:

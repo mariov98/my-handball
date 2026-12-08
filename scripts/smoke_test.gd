@@ -2844,6 +2844,61 @@ func _ready() -> void:
 		" hand_dist=", hand_dist
 	)
 
+	# --- GFX-M1: skinned Skeleton3D path (idle/run/jump + Fist.R attach) ---
+	if not player.uses_skinned_visual():
+		push_error("Smoke GFX-M1: controlled player should use skinned Skeleton3D visual")
+		get_tree().quit(1)
+		return
+	var skinned := player.skinned_visual()
+	if skinned == null or skinned.skeleton() == null:
+		push_error("Smoke GFX-M1: SkinnedPlayerVisual / Skeleton3D missing")
+		get_tree().quit(1)
+		return
+	var skel := skinned.skeleton()
+	if skel.find_bone("Fist.R") < 0 or skel.find_bone("Head") < 0:
+		push_error("Smoke GFX-M1: expected Fist.R / Head bones")
+		get_tree().quit(1)
+		return
+	if not skinned.has_locomotion_clips():
+		push_error("Smoke GFX-M1: AnimationPlayer needs Idle + Run/Walk + Jump")
+		get_tree().quit(1)
+		return
+	# HandR must be the Fist.R BoneAttachment owning BallAttach.
+	if not (hand_r is BoneAttachment3D):
+		push_error("Smoke GFX-M1: HandR should be BoneAttachment3D on Fist.R")
+		get_tree().quit(1)
+		return
+	# Drive idle → run → jump clips (sync checks — physics would overwrite after a frame).
+	skinned.set_locomotion(0.0, false)
+	if skinned.current_clip() != "Idle":
+		push_error("Smoke GFX-M1: expected Idle clip when still")
+		get_tree().quit(1)
+		return
+	skinned.set_locomotion(7.0, false)
+	if skinned.current_clip() != "Run" and skinned.current_clip() != "Walk":
+		push_error("Smoke GFX-M1: expected Run/Walk clip when moving")
+		get_tree().quit(1)
+		return
+	skinned.set_locomotion(0.0, true)
+	if skinned.current_clip() != "Jump":
+		push_error("Smoke GFX-M1: expected Jump clip when airborne (got %s)" % skinned.current_clip())
+		get_tree().quit(1)
+		return
+	skinned.set_locomotion(0.0, false)
+	# Metric scale: head bone near modular rest (~1.78 m).
+	var head_idx := skel.find_bone("Head")
+	var head_y := (skel.global_transform * skel.get_bone_global_pose(head_idx).origin).y
+	if head_y < 1.45 or head_y > 2.15:
+		push_error("Smoke GFX-M1: head bone height out of metric range (got %.3f)" % head_y)
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke GFX-M1 skinned OK bones=", skel.get_bone_count(),
+		" clip=", skinned.current_clip(),
+		" head_y=", snapped(head_y, 0.01),
+		" hand=", hand_r.name
+	)
+
 	# --- Wave 2: throw & jump motion (pass / shoot / jump pass / jump shot / wing) ---
 	_smoke_prepare_live(match_node, ball)
 	player = match_node.controlled_player
