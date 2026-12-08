@@ -6,6 +6,7 @@ class_name Formations
 ## Attack Wide (3-3) vs Crash (2-4). Defense: 6-0 / 5-1 / 3-2-1 / Man (Wave 6).
 ## Wave 5: role-distinct slots, ball-side marking + help, off-ball show/cut/clear-out.
 ## Wave 6: attack vs man/zone, Kempa eligibility helpers.
+## Wall / restart hold-back gaps read shared CompetitionRuleset (Arch §14).
 
 enum Role { GK, LEFT_WING, LEFT_BACK, CENTER_BACK, RIGHT_BACK, RIGHT_WING, PIVOT }
 ## Attack shape presets (full-roster reading of 3-3 / 2-4).
@@ -23,8 +24,9 @@ const ONE_UP_DEPTH_M := 9.6 ## OneUp CB steps toward ~9 m on the ball.
 const THREE_FRONT_DEPTH_M := 11.4 ## 3-2-1 front (CB) depth from own goal.
 const THREE_MID_DEPTH_M := 9.4 ## 3-2-1 mid (LB/RB) depth.
 const THREE_BACK_DEPTH_M := 7.6 ## 3-2-1 back wall (wings + pivot).
-const WALL_GAP_M := 3.2 ## Min distance defenders keep from free-throw taker (~3 m / R3.1).
-const RESTART_GAP_M := 3.0 ## Opponents held back on throw-in / goal-throw (Wave 4).
+## Const aliases → CompetitionRuleset defaults (smoke / docs). Runtime reads ruleset.
+const WALL_GAP_M := CompetitionRuleset.DEFAULT_WALL_GAP_M ## FT wall (~3 m / R3.1).
+const RESTART_GAP_M := CompetitionRuleset.DEFAULT_RESTART_GAP_M ## Throw-in / goal-throw hold-back.
 ## Occupation: keep attack width / defense lanes from stacking (playtest spacing).
 const MIN_TEAMMATE_SEP_M := 3.05
 const CLEAR_OUT_SEP_M := 3.5
@@ -42,6 +44,30 @@ const ZONE_GAP_BLEND := 0.55
 const MAN_OPEN_SPACE_BLEND := 0.62
 ## Phase G: court roles use player_index 0–6 (GK + 6 outfield).
 const COURT_OUTFIELD_COUNT := 6
+
+## Shared competition profile (MatchRulesOwnership / MatchController inject).
+static var ruleset: CompetitionRuleset
+
+
+## Bind the shared CompetitionRuleset used for wall / restart gaps.
+static func set_ruleset(rs: CompetitionRuleset) -> void:
+	ruleset = rs if rs else CompetitionRuleset.sandbox_defaults()
+
+
+static func _rs() -> CompetitionRuleset:
+	if ruleset == null:
+		ruleset = CompetitionRuleset.sandbox_defaults()
+	return ruleset
+
+
+## Free-throw / 9 m wall gap from the live ruleset (defaults = WALL_GAP_M).
+static func wall_gap_m() -> float:
+	return _rs().wall_gap_m
+
+
+## Throw-in / goal-throw hold-back from the live ruleset (defaults = RESTART_GAP_M).
+static func restart_gap_m() -> float:
+	return _rs().restart_gap_m
 
 
 ## Map roster index → role. On court: 0=GK, 1=LW, 2=LB, 3=CB, 4=RB, 5=RW, 6=Pivot.
@@ -1188,11 +1214,12 @@ static func uses_three_meter_wall(code: String) -> bool:
 
 
 ## Planar gap the wall cue should draw (0 = no 3 m wall for this restart).
+## Reads CompetitionRuleset (same profile as MatchRulesOwnership.wall_gap_for_code).
 static func three_meter_wall_gap(code: String) -> float:
 	if is_free_throw_code(code):
-		return WALL_GAP_M
+		return wall_gap_m()
 	if code == "throw_in" or code == "goal_throw":
-		return RESTART_GAP_M
+		return restart_gap_m()
 	return 0.0
 
 
@@ -1413,7 +1440,7 @@ static func _throw_in_slot(
 				slot = Vector3(side * 2.8, 0.0, spot.z - face * 1.5)
 			_:
 				slot = Vector3(side * 3.5, 0.0, spot.z + face * 0.5)
-		slot = _hold_back_from_spot(slot, spot, RESTART_GAP_M)
+		slot = _hold_back_from_spot(slot, spot, restart_gap_m())
 	return _legalize_outfield(slot, player.team_id)
 
 
@@ -1470,7 +1497,8 @@ static func _free_throw_wall_slot(
 	var own_goal_z := -20.0 if defend_team == 0 else 20.0
 	var to_goal := Vector3(0.0, 0.0, own_goal_z) - Vector3(spot.x, 0.0, spot.z)
 	var dir := to_goal.normalized() if to_goal.length_squared() > 0.01 else Vector3(0, 0, signf(own_goal_z))
-	var wall_anchor := Vector3(spot.x, 0.0, spot.z) + dir * WALL_GAP_M
+	var ft_gap := wall_gap_m()
+	var wall_anchor := Vector3(spot.x, 0.0, spot.z) + dir * ft_gap
 	var line_z := own_goal_z - signf(own_goal_z) * FREE_THROW_LINE_M
 	if absf(spot.z - own_goal_z) < 12.0:
 		wall_anchor.z = lerpf(wall_anchor.z, line_z, 0.55)
@@ -1494,8 +1522,8 @@ static func _free_throw_wall_slot(
 
 	var side := Vector3(-dir.z, 0.0, dir.x)
 	var slot := wall_anchor + side * lateral
-	# Enforce ≥ ~3 m from the taker even after 9 m line blend (R3.1).
-	slot = _hold_back_from_spot(slot, spot, WALL_GAP_M)
+	# Enforce ≥ ruleset wall gap from the taker even after 9 m line blend (R3.1).
+	slot = _hold_back_from_spot(slot, spot, ft_gap)
 	return _legalize_outfield(slot, player.team_id)
 
 
