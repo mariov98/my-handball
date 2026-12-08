@@ -2884,7 +2884,8 @@ func _ready() -> void:
 		push_error("Smoke GFX-M1: expected Jump clip when airborne (got %s)" % skinned.current_clip())
 		get_tree().quit(1)
 		return
-	skinned.set_locomotion(0.0, false)
+	# Clear airborne without entering GFX-M2 landing recovery (force idle).
+	skinned.set_locomotion(0.0, false, true)
 	# Metric scale: head bone near modular rest (~1.78 m).
 	var head_idx := skel.find_bone("Head")
 	var head_y := (skel.global_transform * skel.get_bone_global_pose(head_idx).origin).y
@@ -2897,6 +2898,94 @@ func _ready() -> void:
 		" clip=", skinned.current_clip(),
 		" head_y=", snapped(head_y, 0.01),
 		" hand=", hand_r.name
+	)
+
+	# --- GFX-M2: landing recovery, walk/run/sprint gait, HandR still Fist.R ---
+	if not skinned.has_m2_locomotion():
+		push_error("Smoke GFX-M2: need Idle + Walk + Run + Jump for gait bands")
+		get_tree().quit(1)
+		return
+	if skinned.gait_for_speed(0.0) != "Idle":
+		push_error("Smoke GFX-M2: gait_for_speed(0) should be Idle")
+		get_tree().quit(1)
+		return
+	if skinned.gait_for_speed(2.5) != "Walk":
+		push_error("Smoke GFX-M2: mid speed should select Walk (got %s)" % skinned.gait_for_speed(2.5))
+		get_tree().quit(1)
+		return
+	if skinned.gait_for_speed(6.0) != "Run":
+		push_error("Smoke GFX-M2: run speed should select Run (got %s)" % skinned.gait_for_speed(6.0))
+		get_tree().quit(1)
+		return
+	if skinned.gait_for_speed(9.0) != "Sprint" or skinned.gait_for_speed(5.0, true) != "Sprint":
+		push_error("Smoke GFX-M2: sprint band / sprinting flag should select Sprint")
+		get_tree().quit(1)
+		return
+	# Fresh grounded state before gait drive (no leftover landing timer).
+	skinned.set_locomotion(0.0, false, true)
+	# Drive gait clips (Walk → Run → Sprint playback on Run).
+	skinned.set_locomotion(2.0, false, false, false, false, 0.016)
+	if skinned.current_gait() != "Walk":
+		push_error("Smoke GFX-M2: expected Walk gait (got %s / %s)" % [skinned.current_gait(), skinned.current_clip()])
+		get_tree().quit(1)
+		return
+	skinned.set_locomotion(6.0, false, false, false, false, 0.016)
+	if skinned.current_gait() != "Run":
+		push_error("Smoke GFX-M2: expected Run gait (got %s)" % skinned.current_gait())
+		get_tree().quit(1)
+		return
+	skinned.set_locomotion(9.5, false, false, true, false, 0.016)
+	if skinned.current_gait() != "Sprint":
+		push_error("Smoke GFX-M2: expected Sprint gait (got %s)" % skinned.current_gait())
+		get_tree().quit(1)
+		return
+	var ap_m2 := skinned.animation_player()
+	if ap_m2 == null or ap_m2.speed_scale < 1.15:
+		push_error("Smoke GFX-M2: sprint should raise AnimationPlayer.speed_scale")
+		get_tree().quit(1)
+		return
+	# Landing recovery after airborne → grounded edge.
+	skinned.set_locomotion(0.0, true, false, false, false, 0.016)
+	if skinned.current_gait() != "Jump":
+		push_error("Smoke GFX-M2: airborne should be Jump before land")
+		get_tree().quit(1)
+		return
+	skinned.set_locomotion(0.0, false, false, false, false, 0.016)
+	if not skinned.landing_recovery_active() and skinned.current_gait() != "Land":
+		push_error("Smoke GFX-M2: touchdown should enter landing recovery")
+		get_tree().quit(1)
+		return
+	# Drain recovery so later locomotion asserts stay clean.
+	for _i in range(24):
+		skinned.set_locomotion(0.0, false, false, false, false, 0.05)
+	if skinned.landing_recovery_active():
+		push_error("Smoke GFX-M2: landing recovery should finish after ~0.34s")
+		get_tree().quit(1)
+		return
+	# Fist.R HandR + BallAttach must survive jump/land clip changes.
+	var hand_r_m2 := player.find_child("HandR", true, false) as Node3D
+	if hand_r_m2 == null or not (hand_r_m2 is BoneAttachment3D):
+		push_error("Smoke GFX-M2: HandR must remain Fist.R BoneAttachment after land")
+		get_tree().quit(1)
+		return
+	if hand_r_m2.get_node_or_null("BallAttach") == null and player.ball_attach.get_parent() != hand_r_m2:
+		push_error("Smoke GFX-M2: BallAttach must stay under HandR / Fist.R")
+		get_tree().quit(1)
+		return
+	# Optional throw overlay is visual-only when Shoot_OneHanded exists.
+	if skinned.has_throw_overlay_clip():
+		skinned.play_throw_overlay(true)
+		if skinned.current_clip() != "Shoot_OneHanded":
+			push_error("Smoke GFX-M2: throw overlay should play Shoot_OneHanded")
+			get_tree().quit(1)
+			return
+		skinned.set_locomotion(0.0, false, false, false, false, 0.016)
+	print(
+		"Smoke GFX-M2 anim OK gait=", skinned.current_gait(),
+		" clip=", skinned.current_clip(),
+		" carry=", skinned.has_carry_clips(),
+		" throw_overlay=", skinned.has_throw_overlay_clip(),
+		" hand=", hand_r_m2.name
 	)
 
 	# --- Wave 2: throw & jump motion (pass / shoot / jump pass / jump shot / wing) ---

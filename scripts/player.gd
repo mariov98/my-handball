@@ -2,8 +2,8 @@ extends CharacterBody3D
 class_name Player
 
 ## Outfield / GK athlete. Collision stays a capsule; Wave 1 modular parts remain
-## pose / foul / smoke anchors. GFX-M1 adds a reusable Skeleton3D visual path
-## (Quaternius CC0 glTF) for idle/run/jump + Fist.R ball attach.
+## pose / foul / smoke anchors. GFX-M1/M2 adds a reusable Skeleton3D visual path
+## (Quaternius CC0 glTF) for idle/walk/run/sprint/jump/land + Fist.R ball attach.
 ## Phase 3: GK dive/track, outfield block volume for contested shots.
 ## Phase 4: formation-aware off-ball slots (wing / backcourt / pivot-ish).
 ## Wave 5: role-distinct drive/mark/support (show, cut, seal, clear-out).
@@ -294,10 +294,12 @@ const PIVOT_RING_COLOR := Color(0.98, 0.78, 0.28, 0.55)
 @onready var ball_attach: Marker3D = $BallAttach
 @onready var pickup_area: Area3D = $PickupArea
 
-## GFX-M1 skinned silhouette (Skeleton3D + AnimationPlayer). Modular proxies stay.
+## GFX-M1/M2 skinned silhouette (Skeleton3D + AnimationPlayer). Modular proxies stay.
 var _skinned: SkinnedPlayerVisual
 ## When true, modular MeshInstance3Ds are hidden; skinned mesh is the silhouette.
 var use_skinned_visual: bool = true
+## Edge-detect throw overlay so Shoot_OneHanded restarts once per craft (visual-only).
+var _skinned_throw_was_active: bool = false
 
 
 func _ready() -> void:
@@ -528,7 +530,7 @@ func _physics_process(delta: float) -> void:
 			velocity.y = 0.0
 	_tick_throw_motion(delta)
 	_update_locomotion_anim(delta, planar.length())
-	_update_skinned_locomotion(planar.length())
+	_update_skinned_locomotion(planar.length(), delta)
 	_apply_pivot_plant_visual(delta, planar.length())
 	_update_arm_pose(delta)
 	_apply_throw_pose(delta)
@@ -2803,24 +2805,34 @@ func _set_modular_meshes_visible(vis: bool) -> void:
 		mi.visible = vis
 
 
-func _update_skinned_locomotion(speed: float) -> void:
+func _update_skinned_locomotion(speed: float, delta: float = 0.016) -> void:
 	if not uses_skinned_visual():
 		return
+	# Bench / dive / fake / airborne jump-shot / GK craft: freeze locomotion clips.
+	# Throw uses optional Shoot_OneHanded overlay (ANM-007 — sim still owns success).
 	var force_idle := (
-		on_bench or excluded or diving
-		or throw_motion_active or fake_active
+		diving
+		or fake_active
 		or (jump_shot_active and has_ball)
 		or (is_goalkeeper and gk_stance != GkMotion.Stance.IDLE)
 	)
+	if on_bench or excluded:
+		_skinned_throw_was_active = false
+		_skinned.play_sit()
+		return
+	if throw_motion_active and _skinned.has_throw_overlay_clip():
+		var restart := not _skinned_throw_was_active
+		_skinned_throw_was_active = true
+		_skinned.play_throw_overlay(restart)
+		return
+	_skinned_throw_was_active = false
 	var airborne := not (is_on_floor() or (global_position.y < 0.2 and velocity.y <= 0.8))
 	if velocity.y > 0.9:
 		airborne = true
-	_skinned.set_locomotion(speed, airborne, force_idle)
-	# SitDown when benched if the clip exists.
-	if (on_bench or excluded) and _skinned.animation_player() != null:
-		var ap := _skinned.animation_player()
-		if ap.has_animation("SitDown"):
-			_skinned.play_clip("SitDown")
+	# During jump-shot plant the body is grounded but still "jump craft" via force_idle.
+	_skinned.set_locomotion(
+		speed, airborne, force_idle, sprinting, has_ball and not dribbling, delta
+	)
 
 
 func _ensure_legs_and_feet() -> void:

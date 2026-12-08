@@ -239,13 +239,14 @@ Readability and juice **without** reworking gameplay systems. Engine materials +
 - No career / sim depth (Phase 6).
 - Trail is mesh dots (not GPU particles) so headless / llvmpipe smoke stays green.
 
-### GFX-M1 player visual (post Phase 5)
+### GFX-M1 / GFX-M2 player visual (post Phase 5)
 
 | Feature | How it feels in play |
 |---------|----------------------|
 | **Skinned silhouette** | Quaternius Casual_Male glTF (CC0) replaces cubic-only look; kit tint by team color. |
-| **Skeleton + clips** | Idle / Walk / Run / Jump from the imported AnimationPlayer. |
-| **Ball attach** | Possessed ball follows `Fist.R` via BoneAttachment `HandR`. |
+| **Skeleton + clips** | Idle / Walk / Run / Sprint (faster Run) / Jump + landing recovery from the imported AnimationPlayer; Walk_Carry / Run_Carry when holding. |
+| **Ball attach** | Possessed ball follows `Fist.R` via BoneAttachment `HandR` through jump/land. |
+| **Throw overlay** | Optional `Shoot_OneHanded` is visual-only — simulation still owns pass/shot success (ANM-007). |
 | **Pose proxies** | Modular hair→feet nodes stay for throw/fake/GK craft + foul regions until GFX-M3. |
 
 ## Phase 4 — tactics lite (still in)
@@ -338,7 +339,7 @@ scenes/main/        main.tscn (run/main_scene — Play Match / Training / Quit)
 scenes/match/       match.tscn, camera_rig.tscn
 scenes/ui/          hud.tscn
 scripts/            match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
-  visuals/          SkinnedPlayerVisual (GFX-M1 Skeleton3D path)
+  visuals/          SkinnedPlayerVisual (GFX-M1/M2 Skeleton3D locomotion)
   scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
   simulation/       MatchSimulation, MatchPlayState, PlayerRegistry, BallState, RestartOrchestration, events, stats
   gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + ShotPassOrchestration + ControlHandoff
@@ -445,7 +446,7 @@ resources/          players sample .tres; rules/default_competition_ruleset.tres
 godot --path . -- --smoke
 ```
 
-Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1** skinned Skeleton3D assert.
+Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1/M2** skinned Skeleton3D + locomotion/landing asserts.
 
 Headless / CI tip: prefer `--rendering-driver opengl3` under `xvfb-run` when Vulkan is unavailable.
 
@@ -454,7 +455,7 @@ Headless / CI tip: prefer `--rendering-driver opengl3` under `xvfb-run` when Vul
 See Project store doc `docs/visual-graphics-requirements-v1.md` for the full graphics/modelling bar. Sandbox status:
 
 - [x] GFX-M1 basic prototype (court/ball/cam + one skinned player path)
-- [~] GFX-M2 player animation (idle/run/jump + hand attach; landing/sprint polish open)
+- [x] GFX-M2 player animation (walk/run/sprint/jump/land + hand attach; throw overlay visual-only)
 - [ ] GFX-M3 handball action clips synced to craft
 - [ ] GFX-M4 arena presentation
 - [ ] GFX-M5 kit / appearance customization

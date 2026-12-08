@@ -4,14 +4,33 @@ class_name SkinnedPlayerVisual
 ## Reusable GFX-M1/M2 player visual: Quaternius CC0 humanoid (glTF) with
 ## Skeleton3D + AnimationPlayer. Scale target: 1 unit = 1 m, standing ≈ 1.90 m.
 ## Ball attach lives on Fist.R via a BoneAttachment3D named HandR.
+## GFX-M2: landing recovery, Walk/Run/Sprint gait from speed, carry variants,
+## smoother transition blends. Optional Shoot_OneHanded overlay is visual-only
+## (ANM-007 — simulation still owns throw/pass/shot success).
 
 const CHARACTER_SCENE := "res://assets/characters/CHR_Player_Base.glb"
 const TARGET_HEAD_Y := 1.78 ## Matches modular Head rest height under VISUAL_HEIGHT_M.
 const HAND_BONE := "Fist.R"
+
 const ANIM_IDLE := "Idle"
 const ANIM_RUN := "Run"
 const ANIM_JUMP := "Jump"
 const ANIM_WALK := "Walk"
+const ANIM_RUN_CARRY := "Run_Carry"
+const ANIM_WALK_CARRY := "Walk_Carry"
+const ANIM_SHOOT := "Shoot_OneHanded"
+const ANIM_SIT := "SitDown"
+
+## Speed bands (m/s planar) → walk / run / sprint playback.
+const SPEED_WALK := 0.75
+const SPEED_RUN := 4.2
+const SPEED_SPRINT := 8.0
+const SPRINT_PLAYBACK := 1.32
+const RUN_PLAYBACK := 1.0
+const WALK_PLAYBACK := 1.0
+const LANDING_RECOVERY_S := 0.34
+## Jump clip seek into the landing portion (Quaternius Jump ≈ 1.04 s).
+const JUMP_LAND_SEEK := 0.68
 
 var _model: Node3D
 var _skeleton: Skeleton3D
@@ -22,6 +41,10 @@ var ball_attach: Marker3D
 var _kit_mat: StandardMaterial3D
 var _current_clip: String = ""
 var _blend_s: float = 0.18
+var _was_airborne: bool = false
+var _landing_t: float = 0.0
+var _throw_overlay_active: bool = false
+var _gait: String = "Idle" ## Idle | Walk | Run | Sprint | Jump | Land | Throw | Sit
 
 
 func setup() -> void:
@@ -42,6 +65,7 @@ func setup() -> void:
 	if _anim:
 		_anim.active = true
 		_play(ANIM_IDLE, 0.0)
+		_gait = "Idle"
 
 
 func _apply_metric_scale() -> void:
@@ -112,23 +136,168 @@ func apply_kit_tint(kit: Color) -> void:
 	_body_mesh.material_override = _kit_mat
 
 
-func set_locomotion(speed: float, airborne: bool, force_idle: bool = false) -> void:
+## Primary locomotion driver. `delta` enables landing recovery countdown.
+## `sprinting` / `carrying` refine gait; success of actions stays with simulation.
+func set_locomotion(
+	speed: float,
+	airborne: bool,
+	force_idle: bool = false,
+	sprinting: bool = false,
+	carrying: bool = false,
+	delta: float = 0.016
+) -> void:
 	if _anim == null:
 		return
 	if force_idle:
-		_play(ANIM_IDLE)
+		_landing_t = 0.0
+		_was_airborne = false
+		_throw_overlay_active = false
+		_set_playback(1.0)
+		_play(ANIM_IDLE, 0.2)
+		_gait = "Idle"
 		return
+
+	# Airborne → Jump; edge into landing recovery on touchdown.
 	if airborne:
-		_play(ANIM_JUMP)
+		_landing_t = 0.0
+		_throw_overlay_active = false
+		_was_airborne = true
+		_set_playback(1.0)
+		_play(ANIM_JUMP, 0.08)
+		_gait = "Jump"
 		return
-	if speed > 5.5 and _anim.has_animation(ANIM_RUN):
-		_play(ANIM_RUN)
-	elif speed > 0.8 and _anim.has_animation(ANIM_WALK):
-		_play(ANIM_WALK)
-	elif speed > 0.8:
-		_play(ANIM_RUN)
+
+	if _was_airborne:
+		_was_airborne = false
+		_begin_landing()
+	if _landing_t > 0.0:
+		_landing_t = maxf(0.0, _landing_t - maxf(delta, 0.0))
+		_gait = "Land"
+		if _landing_t > 0.0:
+			return
+		# Recovery finished — fall through to grounded gait.
+
+	_throw_overlay_active = false
+	var gait := gait_for_speed(speed, sprinting)
+	_gait = gait
+	match gait:
+		"Walk":
+			_set_playback(WALK_PLAYBACK)
+			_play(_pick_walk(carrying), _blend_for("Walk"))
+		"Run":
+			_set_playback(RUN_PLAYBACK)
+			_play(_pick_run(carrying), _blend_for("Run"))
+		"Sprint":
+			_set_playback(SPRINT_PLAYBACK)
+			_play(_pick_run(carrying), _blend_for("Sprint"))
+		_:
+			_set_playback(1.0)
+			_play(ANIM_IDLE, _blend_for("Idle"))
+
+
+## Visual-only throw/pass cue (ANM-007). Does not gate craft success.
+func play_throw_overlay(restart: bool = false) -> void:
+	if _anim == null or not _anim.has_animation(ANIM_SHOOT):
+		return
+	_landing_t = 0.0
+	_was_airborne = false
+	_throw_overlay_active = true
+	_gait = "Throw"
+	_set_playback(1.05)
+	if restart or _current_clip != ANIM_SHOOT or not _anim.is_playing():
+		_play(ANIM_SHOOT, 0.12)
+
+
+func play_sit() -> void:
+	if _anim == null or not _anim.has_animation(ANIM_SIT):
+		_play(ANIM_IDLE, 0.2)
+		_gait = "Idle"
+		return
+	_landing_t = 0.0
+	_was_airborne = false
+	_throw_overlay_active = false
+	_set_playback(1.0)
+	_play(ANIM_SIT, 0.22)
+	_gait = "Sit"
+
+
+func gait_for_speed(speed: float, sprinting: bool = false) -> String:
+	if sprinting or speed >= SPEED_SPRINT:
+		return "Sprint"
+	if speed >= SPEED_RUN:
+		return "Run"
+	if speed >= SPEED_WALK:
+		return "Walk"
+	return "Idle"
+
+
+func current_gait() -> String:
+	return _gait
+
+
+func landing_recovery_active() -> bool:
+	return _landing_t > 0.0
+
+
+func has_throw_overlay_clip() -> bool:
+	return _anim != null and _anim.has_animation(ANIM_SHOOT)
+
+
+func has_carry_clips() -> bool:
+	if _anim == null:
+		return false
+	return _anim.has_animation(ANIM_WALK_CARRY) or _anim.has_animation(ANIM_RUN_CARRY)
+
+
+func _begin_landing() -> void:
+	_landing_t = LANDING_RECOVERY_S
+	_gait = "Land"
+	if _anim != null and _anim.has_animation(ANIM_JUMP):
+		# Seek Jump into landing frames even if Jump was already playing in-air.
+		_current_clip = ANIM_JUMP
+		_anim.play(ANIM_JUMP, 0.06)
+		var length := _anim.get_animation(ANIM_JUMP).length
+		_anim.seek(clampf(JUMP_LAND_SEEK, 0.0, 1.0) * length, true)
+		_anim.speed_scale = 0.55
 	else:
-		_play(ANIM_IDLE)
+		_set_playback(1.0)
+		_play(ANIM_IDLE, 0.12)
+
+
+func _pick_walk(carrying: bool) -> String:
+	if carrying and _anim.has_animation(ANIM_WALK_CARRY):
+		return ANIM_WALK_CARRY
+	if _anim.has_animation(ANIM_WALK):
+		return ANIM_WALK
+	return ANIM_RUN if _anim.has_animation(ANIM_RUN) else ANIM_IDLE
+
+
+func _pick_run(carrying: bool) -> String:
+	if carrying and _anim.has_animation(ANIM_RUN_CARRY):
+		return ANIM_RUN_CARRY
+	if _anim.has_animation(ANIM_RUN):
+		return ANIM_RUN
+	return ANIM_WALK if _anim.has_animation(ANIM_WALK) else ANIM_IDLE
+
+
+func _blend_for(gait: String) -> float:
+	# Softer idle↔walk, snappier into sprint / out of jump recovery.
+	match gait:
+		"Idle":
+			return 0.22
+		"Walk":
+			return 0.2
+		"Run":
+			return 0.16
+		"Sprint":
+			return 0.1
+		_:
+			return _blend_s
+
+
+func _set_playback(scale: float) -> void:
+	if _anim:
+		_anim.speed_scale = scale
 
 
 func _play(clip: String, custom_blend: float = -1.0) -> void:
@@ -157,3 +326,11 @@ func has_locomotion_clips() -> bool:
 	return _anim.has_animation(ANIM_IDLE) and (
 		_anim.has_animation(ANIM_RUN) or _anim.has_animation(ANIM_WALK)
 	) and _anim.has_animation(ANIM_JUMP)
+
+
+## GFX-M2 readiness: walk+run bands, jump landing path, HandR still Fist.R.
+func has_m2_locomotion() -> bool:
+	if not has_locomotion_clips():
+		return false
+	# Need both Walk and Run so jog vs run is selectable (sprint = Run + speed_scale).
+	return _anim.has_animation(ANIM_WALK) and _anim.has_animation(ANIM_RUN)
