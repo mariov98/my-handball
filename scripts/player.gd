@@ -2,8 +2,10 @@ extends CharacterBody3D
 class_name Player
 
 ## Outfield / GK athlete. Collision stays a capsule; Wave 1 modular parts remain
-## pose / foul / smoke anchors. GFX-M1/M2 adds a reusable Skeleton3D visual path
-## (Quaternius CC0 glTF) for idle/walk/run/sprint/jump/land + Fist.R ball attach.
+## pose / foul / smoke anchors. GFX-M1→M3 adds a reusable Skeleton3D visual path
+## (Quaternius CC0 glTF) for locomotion + catch/pass/shoot/dribble overlays on
+## Fist.R HandR. Modular throw proxies step back when skinned covers the pose;
+## fake / GK craft stay modular (no pack dive/ready clips). ANM-007: sim owns success.
 ## Phase 3: GK dive/track, outfield block volume for contested shots.
 ## Phase 4: formation-aware off-ball slots (wing / backcourt / pivot-ish).
 ## Wave 5: role-distinct drive/mark/support (show, cut, seal, clear-out).
@@ -294,12 +296,14 @@ const PIVOT_RING_COLOR := Color(0.98, 0.78, 0.28, 0.55)
 @onready var ball_attach: Marker3D = $BallAttach
 @onready var pickup_area: Area3D = $PickupArea
 
-## GFX-M1/M2 skinned silhouette (Skeleton3D + AnimationPlayer). Modular proxies stay.
+## GFX-M1→M3 skinned silhouette (Skeleton3D + AnimationPlayer). Modular proxies stay for foul/fake/GK.
 var _skinned: SkinnedPlayerVisual
 ## When true, modular MeshInstance3Ds are hidden; skinned mesh is the silhouette.
 var use_skinned_visual: bool = true
 ## Edge-detect throw overlay so Shoot_OneHanded restarts once per craft (visual-only).
 var _skinned_throw_was_active: bool = false
+## Last ThrowMotion phase pushed to skinned sync (seek on change).
+var _skinned_throw_phase: int = -1
 
 
 func _ready() -> void:
@@ -592,6 +596,9 @@ func begin_catch_settle() -> void:
 	# Catch land plant: establish a readable pivot if rules haven't synced yet.
 	if pivot_foot == PIVOT_NONE and not is_goalkeeper:
 		pivot_foot = preferred_catch_pivot_foot()
+	# GFX-M3: skinned PickUp gather when available; modular plant still for foul/pivot rings.
+	if uses_skinned_visual() and _skinned != null and _skinned.has_catch_clip():
+		_skinned.play_catch_overlay(true)
 	_flash_catch_plant_pose()
 
 
@@ -2403,6 +2410,10 @@ func _tick_throw_motion(delta: float) -> void:
 func _apply_throw_pose(delta: float) -> void:
 	if on_bench or excluded or diving or _arm_r == null or fake_active:
 		return
+	# GFX-M3: when skinned Shoot_OneHanded covers the throw, skip modular arm proxies
+	# (meshes are hidden anyway; foul regions keep rest). Sim still owns release.
+	if uses_skinned_visual() and _skinned != null and _skinned.covers_throw_pose():
+		return
 	# Smoother blend — joints still drive every frame, less pop between phases.
 	var blend := 1.0 - exp(-14.0 * delta)
 	if throw_motion_active and not _throw_pose_cache.is_empty():
@@ -2809,7 +2820,8 @@ func _update_skinned_locomotion(speed: float, delta: float = 0.016) -> void:
 	if not uses_skinned_visual():
 		return
 	# Bench / dive / fake / airborne jump-shot / GK craft: freeze locomotion clips.
-	# Throw uses optional Shoot_OneHanded overlay (ANM-007 — sim still owns success).
+	# Throw / catch overlays sync to craft events (ANM-007 — sim still owns success).
+	# No pack GK dive/ready clips — modular GK proxies remain when force_idle.
 	var force_idle := (
 		diving
 		or fake_active
@@ -2818,20 +2830,29 @@ func _update_skinned_locomotion(speed: float, delta: float = 0.016) -> void:
 	)
 	if on_bench or excluded:
 		_skinned_throw_was_active = false
+		_skinned_throw_phase = -1
 		_skinned.play_sit()
 		return
 	if throw_motion_active and _skinned.has_throw_overlay_clip():
 		var restart := not _skinned_throw_was_active
+		var phase := throw_phase
+		var phase_changed := phase != _skinned_throw_phase
 		_skinned_throw_was_active = true
-		_skinned.play_throw_overlay(restart)
+		_skinned_throw_phase = phase
+		var is_pass := throw_action in [
+			ThrowMotion.Action.PASS, ThrowMotion.Action.JUMP_PASS
+		]
+		_skinned.sync_throw_overlay(phase, restart or phase_changed, is_pass)
 		return
 	_skinned_throw_was_active = false
+	_skinned_throw_phase = -1
 	var airborne := not (is_on_floor() or (global_position.y < 0.2 and velocity.y <= 0.8))
 	if velocity.y > 0.9:
 		airborne = true
 	# During jump-shot plant the body is grounded but still "jump craft" via force_idle.
+	# Moving carry uses *_Carry; free-hand Walk/Run while dribbling; standstill stays Idle.
 	_skinned.set_locomotion(
-		speed, airborne, force_idle, sprinting, has_ball and not dribbling, delta
+		speed, airborne, force_idle, sprinting, has_ball and not dribbling, delta, dribbling
 	)
 
 
@@ -3442,6 +3463,8 @@ func _apply_pivot_plant_visual(delta: float, speed: float) -> void:
 func _flash_catch_plant_pose() -> void:
 	if _leg_l == null or _leg_r == null or is_goalkeeper:
 		return
+	# Always plant modular legs (hidden under skinned) so pivot rings / smoke stay truthful.
+	# Visible gather is PickUp when covers_catch_pose(); upper crouch optional then.
 	var pivot_is_left := pivot_foot == PIVOT_LEFT
 	if pivot_is_left:
 		_leg_l.rotation.x = 0.12
@@ -3449,7 +3472,9 @@ func _flash_catch_plant_pose() -> void:
 	else:
 		_leg_r.rotation.x = 0.12
 		_leg_l.rotation.x = -0.62
-	if _upper_body:
+	if _upper_body and not (
+		uses_skinned_visual() and _skinned != null and _skinned.covers_catch_pose()
+	):
 		_upper_body.position.y = _upper_base_y - 0.07
 	_refresh_pivot_shoe_mats()
 

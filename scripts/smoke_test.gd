@@ -2988,6 +2988,99 @@ func _ready() -> void:
 		" hand=", hand_r_m2.name
 	)
 
+	# --- GFX-M3: catch / pass / shoot / dribble sync; HandR still Fist.R; GK gap ---
+	if not skinned.has_m3_actions():
+		push_error("Smoke GFX-M3: need throw + catch + carry clips on skinned path")
+		get_tree().quit(1)
+		return
+	# Fresh idle before action overlays.
+	skinned.set_locomotion(0.0, false, true)
+	# Catch gather (PickUp) — visual-only; sim owns catch success.
+	skinned.play_catch_overlay(true)
+	if not skinned.catch_overlay_active() or skinned.current_gait() != "Catch":
+		push_error("Smoke GFX-M3: catch overlay should activate PickUp / Catch gait")
+		get_tree().quit(1)
+		return
+	if skinned.current_clip() != "PickUp":
+		push_error("Smoke GFX-M3: expected PickUp catch clip (got %s)" % skinned.current_clip())
+		get_tree().quit(1)
+		return
+	if not skinned.covers_catch_pose():
+		push_error("Smoke GFX-M3: covers_catch_pose should be true during catch overlay")
+		get_tree().quit(1)
+		return
+	# Throw phase sync: charge → release → follow (ANM-007 visual-only).
+	skinned.sync_throw_overlay(2, true, false) ## PHASE_CHARGE
+	if skinned.current_clip() != "Shoot_OneHanded" or not skinned.throw_overlay_active():
+		push_error("Smoke GFX-M3: charge should play Shoot_OneHanded throw overlay")
+		get_tree().quit(1)
+		return
+	if skinned.current_throw_phase() != 2:
+		push_error("Smoke GFX-M3: throw phase should be CHARGE (2)")
+		get_tree().quit(1)
+		return
+	if not skinned.covers_throw_pose():
+		push_error("Smoke GFX-M3: covers_throw_pose should be true during throw overlay")
+		get_tree().quit(1)
+		return
+	# Catch interrupted by throw — overlays must not stack.
+	if skinned.catch_overlay_active():
+		push_error("Smoke GFX-M3: throw sync should clear catch overlay")
+		get_tree().quit(1)
+		return
+	skinned.sync_throw_overlay(3, false, false) ## PHASE_RELEASE
+	if skinned.current_throw_phase() != 3:
+		push_error("Smoke GFX-M3: throw phase should advance to RELEASE (3)")
+		get_tree().quit(1)
+		return
+	skinned.sync_throw_overlay(4, false, true) ## PHASE_FOLLOW (pass follow)
+	if skinned.current_throw_phase() != 4:
+		push_error("Smoke GFX-M3: throw phase should advance to FOLLOW (4)")
+		get_tree().quit(1)
+		return
+	# Dribble gait: free-hand Walk/Run (not Carry) while bouncing.
+	skinned.set_locomotion(0.0, false, true)
+	skinned.set_locomotion(3.0, false, false, false, false, 0.016, true)
+	if skinned.current_gait() != "Dribble":
+		push_error("Smoke GFX-M3: dribbling walk should report Dribble gait (got %s)" % skinned.current_gait())
+		get_tree().quit(1)
+		return
+	var dribble_clip := skinned.current_clip()
+	if dribble_clip != "Walk" and dribble_clip != "Run":
+		push_error("Smoke GFX-M3: dribble should use free-hand Walk/Run (got %s)" % dribble_clip)
+		get_tree().quit(1)
+		return
+	# Carry still uses Carry clips when holding without dribble.
+	skinned.set_locomotion(3.0, false, false, false, true, 0.016, false)
+	var carry_clip := skinned.current_clip()
+	if carry_clip != "Walk_Carry" and carry_clip != "Run_Carry":
+		push_error("Smoke GFX-M3: carry without dribble should use *_Carry (got %s)" % carry_clip)
+		get_tree().quit(1)
+		return
+	# Fist.R HandR + BallAttach survive catch/throw/dribble.
+	var hand_r_m3 := player.find_child("HandR", true, false) as Node3D
+	if hand_r_m3 == null or not (hand_r_m3 is BoneAttachment3D):
+		push_error("Smoke GFX-M3: HandR must remain Fist.R BoneAttachment after actions")
+		get_tree().quit(1)
+		return
+	if hand_r_m3.get_node_or_null("BallAttach") == null and player.ball_attach.get_parent() != hand_r_m3:
+		push_error("Smoke GFX-M3: BallAttach must stay under HandR / Fist.R")
+		get_tree().quit(1)
+		return
+	# Documented gap: no GK dive/ready clips in Quaternius pack.
+	if skinned.has_gk_dive_clip() or skinned.has_gk_ready_clip():
+		push_error("Smoke GFX-M3: unexpected GK dive/ready clips — update gap docs")
+		get_tree().quit(1)
+		return
+	skinned.set_locomotion(0.0, false, true)
+	print(
+		"Smoke GFX-M3 actions OK catch=", skinned.has_catch_clip(),
+		" throw=", skinned.has_throw_overlay_clip(),
+		" carry=", skinned.has_carry_clips(),
+		" gk_gap=true",
+		" hand=", hand_r_m3.name
+	)
+
 	# --- Wave 2: throw & jump motion (pass / shoot / jump pass / jump shot / wing) ---
 	_smoke_prepare_live(match_node, ball)
 	player = match_node.controlled_player
