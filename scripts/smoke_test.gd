@@ -3081,6 +3081,66 @@ func _ready() -> void:
 		" hand=", hand_r_m3.name
 	)
 
+	# --- GFX-M4: arena shell + stands + ads + scoreboard + HUD strip; court scale intact ---
+	var arena_court: Court = null
+	var arena_court_n := match_node.get_node_or_null("Court")
+	if arena_court_n is Court:
+		arena_court = arena_court_n as Court
+	else:
+		for child in match_node.get_children():
+			if child is Court:
+				arena_court = child as Court
+				break
+	if arena_court == null or not arena_court.has_arena_presentation():
+		push_error("Smoke GFX-M4: arena presentation geometry missing (Hall/Stands/Ads/Scoreboard/lights)")
+		get_tree().quit(1)
+		return
+	if arena_court.find_child("CourtWood", true, false) == null:
+		push_error("Smoke GFX-M4: court wood floor missing — scale/paint regression")
+		get_tree().quit(1)
+		return
+	if absf(Court.HALF_LENGTH - 20.0) > 0.001 or absf(Court.HALF_WIDTH - 10.0) > 0.001:
+		push_error("Smoke GFX-M4: court half extents must stay 20×10 (40×20 playing area)")
+		get_tree().quit(1)
+		return
+	if absf(Court.GOAL_WIDTH - 3.0) > 0.001 or absf(Court.GOAL_HEIGHT - 2.0) > 0.001:
+		push_error("Smoke GFX-M4: goal size must stay 3×2")
+		get_tree().quit(1)
+		return
+	match_node.score_home = 3
+	match_node.score_away = 2
+	match_node.clock_remaining = 125.0
+	match_node.current_period = 1
+	match_node._refresh_hud()
+	await get_tree().process_frame
+	var sb_home := arena_court.get_node_or_null("Scoreboard/HomeScore") as Label3D
+	var sb_clock := arena_court.get_node_or_null("Scoreboard/Clock") as Label3D
+	if sb_home == null or sb_home.text != "3":
+		push_error("Smoke GFX-M4: hanging scoreboard home score not synced (got %s)" % (sb_home.text if sb_home else "null"))
+		get_tree().quit(1)
+		return
+	if sb_clock == null or sb_clock.text != "2:05":
+		push_error("Smoke GFX-M4: hanging scoreboard clock not synced (got %s)" % (sb_clock.text if sb_clock else "null"))
+		get_tree().quit(1)
+		return
+	if match_node.hud == null or not match_node.hud.has_method("has_presentation_strip"):
+		push_error("Smoke GFX-M4: HUD missing presentation strip helper")
+		get_tree().quit(1)
+		return
+	if not match_node.hud.has_presentation_strip():
+		push_error("Smoke GFX-M4: HUD presentation strip missing")
+		get_tree().quit(1)
+		return
+	# Reset score/clock so later smoke phases stay deterministic.
+	match_node.score_home = 0
+	match_node.score_away = 0
+	match_node._refresh_hud()
+	print(
+		"Smoke GFX-M4 arena OK stands=true ads=true scoreboard=true hud_strip=true",
+		" hall_spots=", _smoke_count_named(arena_court, "HallSpot"),
+		" court=", Court.HALF_LENGTH * 2.0, "x", Court.HALF_WIDTH * 2.0
+	)
+
 	# --- Wave 2: throw & jump motion (pass / shoot / jump pass / jump shot / wing) ---
 	_smoke_prepare_live(match_node, ball)
 	player = match_node.controlled_player
@@ -7931,6 +7991,17 @@ func _ready() -> void:
 
 	print("SMOKE_OK")
 	get_tree().quit(0)
+
+
+func _smoke_count_named(root: Node, node_name: String) -> int:
+	var count := 0
+	if root == null:
+		return 0
+	for child in root.get_children():
+		if child.name == node_name:
+			count += 1
+		count += _smoke_count_named(child, node_name)
+	return count
 
 
 func _smoke_prepare_live(match_node: MatchController, _ball: Ball) -> void:

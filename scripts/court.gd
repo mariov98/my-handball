@@ -163,6 +163,13 @@ static func clamp_to_court_xz(pos: Vector3, inset: float = 0.6) -> Vector3:
 	)
 
 
+## GFX-M4: live scoreboard Label3Ds (updated from MatchController).
+var _scoreboard_home: Label3D
+var _scoreboard_away: Label3D
+var _scoreboard_clock: Label3D
+var _scoreboard_period: Label3D
+
+
 func _ready() -> void:
 	_build_floor()
 	_build_lines()
@@ -170,8 +177,47 @@ func _ready() -> void:
 	_build_goal(Vector3(0, 0, -HALF_LENGTH), 0) # home defends -Z
 	_build_goal(Vector3(0, 0, HALF_LENGTH), 1)  # away defends +Z
 	_build_hall_shell()
+	_build_stands()
 	_build_benches()
 	_build_lights()
+	_build_scoreboard()
+
+
+## GFX-M4 readiness: indoor shell + stands + ads + scoreboard + hall floods.
+func has_arena_presentation() -> bool:
+	return (
+		get_node_or_null("Hall") != null
+		and get_node_or_null("Stands") != null
+		and get_node_or_null("Boards") != null
+		and get_node_or_null("AdvertisingBoards") != null
+		and get_node_or_null("Scoreboard") != null
+		and get_node_or_null("Sun") != null
+		and get_node_or_null("WorldEnvironment") != null
+		and find_child("HallSpot", true, false) != null
+	)
+
+
+## Sync hanging scoreboard digits with match HUD (score / clock / period).
+func set_arena_scoreboard(home: int, away: int, seconds: float, period: int, periods: int = 2) -> void:
+	var home_txt := str(maxi(0, home))
+	var away_txt := str(maxi(0, away))
+	var total := int(ceil(maxf(0.0, seconds)))
+	var clock_txt := "%d:%02d" % [total / 60, total % 60]
+	var period_txt := "P%d/%d" % [maxi(1, period), maxi(1, periods)]
+	_set_scoreboard_face(_scoreboard_home, home_txt)
+	_set_scoreboard_face(_scoreboard_away, away_txt)
+	_set_scoreboard_face(_scoreboard_clock, clock_txt)
+	_set_scoreboard_face(_scoreboard_period, period_txt)
+
+
+func _set_scoreboard_face(label: Label3D, text: String) -> void:
+	if label == null:
+		return
+	label.text = text
+	if label.has_meta("mirror"):
+		var mirror: Variant = label.get_meta("mirror")
+		if mirror is Label3D:
+			(mirror as Label3D).text = text
 
 
 func _build_floor() -> void:
@@ -630,19 +676,20 @@ func _add_goal_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -
 func _build_lights() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
-	# Steep, like hall floods — not a low outdoor sun that paints a sky horizon.
-	sun.rotation_degrees = Vector3(-78, 24, 0)
-	sun.light_energy = 1.05
-	sun.light_color = Color(1.0, 0.97, 0.92)
+	# Steep hall key — keep mid-court readable without a muddy wood wash.
+	sun.rotation_degrees = Vector3(-72, 18, 0)
+	sun.light_energy = 0.95
+	sun.light_color = Color(1.0, 0.98, 0.94)
 	sun.shadow_enabled = true
+	sun.shadow_opacity = 0.55
 	add_child(sun)
 
-	# Soft fill so away-side capsules don't flatten into the wood.
+	# Soft fill so away-side players don't flatten into the wood.
 	var fill := DirectionalLight3D.new()
 	fill.name = "Fill"
-	fill.rotation_degrees = Vector3(-30, -140, 0)
-	fill.light_energy = 0.35
-	fill.light_color = Color(0.75, 0.82, 0.95)
+	fill.rotation_degrees = Vector3(-42, -155, 0)
+	fill.light_energy = 0.42
+	fill.light_color = Color(0.78, 0.84, 0.95)
 	fill.shadow_enabled = false
 	add_child(fill)
 
@@ -650,30 +697,32 @@ func _build_lights() -> void:
 	env.name = "WorldEnvironment"
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color(0.05, 0.06, 0.08)
+	environment.background_color = Color(0.045, 0.05, 0.065)
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color(0.55, 0.56, 0.58)
-	environment.ambient_light_energy = 0.48
+	environment.ambient_light_color = Color(0.62, 0.63, 0.66)
+	environment.ambient_light_energy = 0.58
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
 	# Glow is Forward+/Mobile only — skip so OpenGL3 smoke stays clean.
 	env.environment = environment
 	add_child(env)
 
-	# Low curb so the sideline reads without hiding the benches behind it.
+	# Low curb + taller advertising placeholders (GFX-M4).
 	_add_boards()
+	_add_advertising_boards()
 
-	# Ceiling floods — inside the hall, shadows off so they don't fight the sun.
+	# Ceiling floods — center + wing offsets so mid-court stays bright.
 	for z in [-16.0, -5.0, 6.0, 16.0]:
-		var spot := SpotLight3D.new()
-		spot.name = "HallSpot"
-		spot.position = Vector3(0.0, 12.5, z)
-		spot.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		spot.light_color = Color(1.0, 0.96, 0.9)
-		spot.light_energy = 5.5
-		spot.spot_range = 26.0
-		spot.spot_angle = 58.0
-		spot.shadow_enabled = false
-		add_child(spot)
+		for x in [-6.5, 0.0, 6.5]:
+			var spot := SpotLight3D.new()
+			spot.name = "HallSpot"
+			spot.position = Vector3(x, 13.2, z)
+			spot.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+			spot.light_color = Color(1.0, 0.97, 0.92)
+			spot.light_energy = 3.6 if x == 0.0 else 2.4
+			spot.spot_range = 22.0
+			spot.spot_angle = 48.0 if x == 0.0 else 42.0
+			spot.shadow_enabled = false
+			add_child(spot)
 
 
 func _build_hall_shell() -> void:
@@ -681,11 +730,17 @@ func _build_hall_shell() -> void:
 	hall.name = "Hall"
 	add_child(hall)
 	var wall_mat := StandardMaterial3D.new()
-	wall_mat.albedo_color = Color(0.13, 0.15, 0.18)
+	wall_mat.albedo_color = Color(0.14, 0.16, 0.19)
 	wall_mat.roughness = 0.92
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = Color(0.22, 0.24, 0.28)
+	trim_mat.roughness = 0.85
 	var ceil_mat := StandardMaterial3D.new()
-	ceil_mat.albedo_color = Color(0.07, 0.08, 0.10)
+	ceil_mat.albedo_color = Color(0.08, 0.09, 0.11)
 	ceil_mat.roughness = 0.95
+	var beam_mat := StandardMaterial3D.new()
+	beam_mat.albedo_color = Color(0.18, 0.19, 0.22)
+	beam_mat.roughness = 0.8
 	var hx := HALL_HALF_X
 	var hz := HALL_HALF_Z
 	var h := HALL_HEIGHT
@@ -694,6 +749,11 @@ func _build_hall_shell() -> void:
 	_add_hall_box(hall, Vector3(hx * 2.0 + 0.6, h, 0.6), Vector3(0.0, h * 0.5, -hz), wall_mat)
 	_add_hall_box(hall, Vector3(hx * 2.0 + 0.6, h, 0.6), Vector3(0.0, h * 0.5, hz), wall_mat)
 	_add_hall_box(hall, Vector3(hx * 2.0 + 0.6, 0.35, hz * 2.0 + 0.6), Vector3(0.0, h, 0.0), ceil_mat)
+	# Upper wall trim + roof beams — venue depth without custom meshes.
+	_add_hall_box(hall, Vector3(0.2, 0.45, hz * 2.0), Vector3(-hx + 0.45, 8.4, 0.0), trim_mat)
+	_add_hall_box(hall, Vector3(0.2, 0.45, hz * 2.0), Vector3(hx - 0.45, 8.4, 0.0), trim_mat)
+	for z in [-24.0, -8.0, 8.0, 24.0]:
+		_add_hall_box(hall, Vector3(hx * 2.0 - 1.2, 0.28, 0.35), Vector3(0.0, h - 0.55, z), beam_mat)
 
 
 func _add_hall_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -> void:
@@ -765,3 +825,200 @@ func _add_boards() -> void:
 	_add_line_box(boards, Vector3(HALF_WIDTH * 2.0 + 0.6, 0.45, 0.1), Vector3(0, 0.24, HALF_LENGTH + 0.55), away_mat)
 	_add_line_box(boards, Vector3(0.08, 0.22, HALF_LENGTH * 2.0), Vector3(-HALF_WIDTH - 0.28, 0.12, 0), side_mat)
 	_add_line_box(boards, Vector3(0.08, 0.22, HALF_LENGTH * 2.0), Vector3(HALF_WIDTH + 0.28, 0.12, 0), side_mat)
+
+
+## GFX-M4: taller advertising placeholders (replaceable panels, no paid packs).
+func _add_advertising_boards() -> void:
+	var ads := Node3D.new()
+	ads.name = "AdvertisingBoards"
+	add_child(ads)
+	var panel_colors: Array[Color] = [
+		Color(0.92, 0.92, 0.9),
+		Color(0.18, 0.42, 0.78),
+		Color(0.86, 0.22, 0.18),
+		Color(0.12, 0.12, 0.14),
+		Color(0.95, 0.72, 0.18),
+		Color(0.22, 0.55, 0.42),
+	]
+	# Sideline runs (outside curb, leave bench clearance near midfield).
+	_add_ad_run(ads, true, -1.0, panel_colors)
+	_add_ad_run(ads, true, 1.0, panel_colors)
+	# End-line runs behind each goal (above the low team curb).
+	_add_ad_run(ads, false, -1.0, panel_colors)
+	_add_ad_run(ads, false, 1.0, panel_colors)
+
+
+func _add_ad_run(parent: Node3D, along_sideline: bool, side: float, colors: Array[Color]) -> void:
+	var panel_w := 3.2
+	var panel_h := 1.05
+	var panel_d := 0.08
+	var gap := 0.18
+	if along_sideline:
+		var x := side * (HALF_WIDTH + 0.72)
+		var z := -HALF_LENGTH + 1.6
+		var i := 0
+		while z < HALF_LENGTH - 1.6:
+			# Skip midfield bench corridor so substitutes stay readable.
+			if absf(z) < 5.2:
+				z += panel_w + gap
+				i += 1
+				continue
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = colors[i % colors.size()]
+			mat.roughness = 0.62
+			mat.metallic = 0.08
+			_add_hall_box(parent, Vector3(panel_d, panel_h, panel_w), Vector3(x, panel_h * 0.5 + 0.08, z), mat)
+			z += panel_w + gap
+			i += 1
+	else:
+		var z := side * (HALF_LENGTH + 1.15)
+		var x := -HALF_WIDTH + 1.4
+		var i := 0
+		while x < HALF_WIDTH - 1.4:
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = colors[(i + 2) % colors.size()]
+			mat.roughness = 0.62
+			mat.metallic = 0.08
+			_add_hall_box(parent, Vector3(panel_w, panel_h, panel_d), Vector3(x, panel_h * 0.5 + 0.08, z), mat)
+			x += panel_w + gap
+			i += 1
+
+
+## GFX-M4: simple tiered stands (primitives only — no crowd sim / paid stadium packs).
+func _build_stands() -> void:
+	var stands := Node3D.new()
+	stands.name = "Stands"
+	add_child(stands)
+	var seat_mat := StandardMaterial3D.new()
+	seat_mat.albedo_color = Color(0.16, 0.18, 0.22)
+	seat_mat.roughness = 0.88
+	var riser_mat := StandardMaterial3D.new()
+	riser_mat.albedo_color = Color(0.2, 0.22, 0.26)
+	riser_mat.roughness = 0.9
+	var accent_home := StandardMaterial3D.new()
+	accent_home.albedo_color = Color(0.14, 0.34, 0.72)
+	accent_home.roughness = 0.7
+	var accent_away := StandardMaterial3D.new()
+	accent_away.albedo_color = Color(0.72, 0.18, 0.16)
+	accent_away.roughness = 0.7
+	# Long-side tiers outside the apron (leave floor for benches).
+	_add_stand_bank(stands, true, -1.0, seat_mat, riser_mat, accent_home)
+	_add_stand_bank(stands, true, 1.0, seat_mat, riser_mat, accent_away)
+	# Shallow end stands behind goals.
+	_add_stand_bank(stands, false, -1.0, seat_mat, riser_mat, accent_home)
+	_add_stand_bank(stands, false, 1.0, seat_mat, riser_mat, accent_away)
+
+
+func _add_stand_bank(
+	parent: Node3D,
+	along_sideline: bool,
+	side: float,
+	seat_mat: Material,
+	riser_mat: Material,
+	accent_mat: Material
+) -> void:
+	var tiers := 4
+	var tier_depth := 1.35
+	var tier_rise := 0.55
+	if along_sideline:
+		var length := HALF_LENGTH * 2.0 - 4.0
+		var base_x := side * (HALF_WIDTH + 3.4)
+		for t in range(tiers):
+			var depth := tier_depth
+			var y := 0.35 + float(t) * tier_rise
+			var x := base_x + side * (0.55 + float(t) * tier_depth)
+			_add_hall_box(parent, Vector3(depth, 0.12, length), Vector3(x, y, 0.0), seat_mat)
+			_add_hall_box(parent, Vector3(depth * 0.92, tier_rise * 0.85, length * 0.98), Vector3(x, y - tier_rise * 0.4, 0.0), riser_mat)
+		# Accent rail on the front of the lowest tier.
+		var rail_x := base_x + side * 0.15
+		_add_hall_box(parent, Vector3(0.12, 0.35, length * 0.92), Vector3(rail_x, 0.55, 0.0), accent_mat)
+	else:
+		var width := HALF_WIDTH * 2.0 - 2.0
+		var base_z := side * (HALF_LENGTH + 3.6)
+		for t in range(tiers):
+			var depth := tier_depth
+			var y := 0.4 + float(t) * tier_rise
+			var z := base_z + side * (0.55 + float(t) * tier_depth)
+			_add_hall_box(parent, Vector3(width, 0.12, depth), Vector3(0.0, y, z), seat_mat)
+			_add_hall_box(parent, Vector3(width * 0.98, tier_rise * 0.85, depth * 0.92), Vector3(0.0, y - tier_rise * 0.4, z), riser_mat)
+		var rail_z := base_z + side * 0.15
+		_add_hall_box(parent, Vector3(width * 0.9, 0.35, 0.12), Vector3(0.0, 0.6, rail_z), accent_mat)
+
+
+## GFX-M4: hanging center scoreboard (Label3D faces — synced from match HUD).
+func _build_scoreboard() -> void:
+	var board := Node3D.new()
+	board.name = "Scoreboard"
+	board.position = Vector3(0.0, 11.2, 0.0)
+	add_child(board)
+	var frame_mat := StandardMaterial3D.new()
+	frame_mat.albedo_color = Color(0.08, 0.09, 0.11)
+	frame_mat.roughness = 0.7
+	var screen_mat := StandardMaterial3D.new()
+	screen_mat.albedo_color = Color(0.05, 0.07, 0.1)
+	screen_mat.roughness = 0.45
+	screen_mat.emission_enabled = true
+	screen_mat.emission = Color(0.08, 0.12, 0.18)
+	screen_mat.emission_energy_multiplier = 0.55
+	_add_hall_box(board, Vector3(6.4, 2.2, 0.55), Vector3.ZERO, frame_mat)
+	_add_hall_box(board, Vector3(5.9, 1.7, 0.12), Vector3(0.0, 0.0, 0.28), screen_mat)
+	_add_hall_box(board, Vector3(5.9, 1.7, 0.12), Vector3(0.0, 0.0, -0.28), screen_mat)
+	# Suspension rods to the roof.
+	var rod_mat := StandardMaterial3D.new()
+	rod_mat.albedo_color = Color(0.25, 0.26, 0.28)
+	rod_mat.roughness = 0.55
+	_add_hall_box(board, Vector3(0.08, 5.5, 0.08), Vector3(-2.4, 3.8, 0.0), rod_mat)
+	_add_hall_box(board, Vector3(0.08, 5.5, 0.08), Vector3(2.4, 3.8, 0.0), rod_mat)
+
+	_scoreboard_home = _make_scoreboard_label(board, "HomeScore", Vector3(-1.85, 0.15, 0.36), 96, Color(0.55, 0.82, 1.0))
+	_scoreboard_away = _make_scoreboard_label(board, "AwayScore", Vector3(1.85, 0.15, 0.36), 96, Color(1.0, 0.62, 0.5))
+	_scoreboard_clock = _make_scoreboard_label(board, "Clock", Vector3(0.0, 0.35, 0.36), 64, Color(1.0, 0.95, 0.75))
+	_scoreboard_period = _make_scoreboard_label(board, "Period", Vector3(0.0, -0.45, 0.36), 42, Color(0.85, 0.9, 0.95))
+	var home_tag := _make_scoreboard_label(board, "HomeTag", Vector3(-1.85, -0.55, 0.36), 36, Color(0.7, 0.85, 1.0))
+	home_tag.text = "HOME"
+	var away_tag := _make_scoreboard_label(board, "AwayTag", Vector3(1.85, -0.55, 0.36), 36, Color(1.0, 0.75, 0.7))
+	away_tag.text = "AWAY"
+	# Mirror face toward −Z so both attack cameras can read digits.
+	var home_b := _make_scoreboard_label(board, "HomeScoreB", Vector3(1.85, 0.15, -0.36), 96, Color(0.55, 0.82, 1.0))
+	home_b.rotation_degrees = Vector3(0, 180, 0)
+	var away_b := _make_scoreboard_label(board, "AwayScoreB", Vector3(-1.85, 0.15, -0.36), 96, Color(1.0, 0.62, 0.5))
+	away_b.rotation_degrees = Vector3(0, 180, 0)
+	var clock_b := _make_scoreboard_label(board, "ClockB", Vector3(0.0, 0.35, -0.36), 64, Color(1.0, 0.95, 0.75))
+	clock_b.rotation_degrees = Vector3(0, 180, 0)
+	var period_b := _make_scoreboard_label(board, "PeriodB", Vector3(0.0, -0.45, -0.36), 42, Color(0.85, 0.9, 0.95))
+	period_b.rotation_degrees = Vector3(0, 180, 0)
+	var home_tag_b := _make_scoreboard_label(board, "HomeTagB", Vector3(1.85, -0.55, -0.36), 36, Color(0.7, 0.85, 1.0))
+	home_tag_b.rotation_degrees = Vector3(0, 180, 0)
+	home_tag_b.text = "HOME"
+	var away_tag_b := _make_scoreboard_label(board, "AwayTagB", Vector3(-1.85, -0.55, -0.36), 36, Color(1.0, 0.75, 0.7))
+	away_tag_b.rotation_degrees = Vector3(0, 180, 0)
+	away_tag_b.text = "AWAY"
+	_scoreboard_home.set_meta("mirror", home_b)
+	_scoreboard_away.set_meta("mirror", away_b)
+	_scoreboard_clock.set_meta("mirror", clock_b)
+	_scoreboard_period.set_meta("mirror", period_b)
+	set_arena_scoreboard(0, 0, 0.0, 1, 2)
+
+
+func _make_scoreboard_label(
+	parent: Node3D,
+	node_name: String,
+	pos: Vector3,
+	font_size: int,
+	color: Color
+) -> Label3D:
+	var label := Label3D.new()
+	label.name = node_name
+	label.position = pos
+	label.text = "0"
+	label.font_size = font_size
+	label.modulate = color
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	label.outline_size = 8
+	label.horizontal_alignment = HorizontalAlignment.HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VerticalAlignment.VERTICAL_ALIGNMENT_CENTER
+	label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	label.shaded = false
+	label.double_sided = true
+	parent.add_child(label)
+	return label

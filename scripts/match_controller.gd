@@ -421,6 +421,13 @@ func _ready() -> void:
 		sn_cam.set_script(cam_shot)
 		add_child(sn_cam)
 		return
+	if "--screenshot-arena" in user_args:
+		await _run_kickoff(0, "Kickoff")
+		var arena_shot := load("res://scripts/screenshot_arena.gd") as GDScript
+		var sn_arena := Node.new()
+		sn_arena.set_script(arena_shot)
+		add_child(sn_arena)
+		return
 	if "--screenshot" in user_args:
 		# Kickoff first so the HUD clock/score are on screen, then capture.
 		await _run_kickoff(0, "Kickoff")
@@ -744,6 +751,7 @@ func _physics_process(delta: float) -> void:
 	var period_done := simulation.tick_clock(delta)
 	if hud and hud.has_method("set_clock"):
 		hud.set_clock(clock_remaining)
+	_sync_arena_scoreboard()
 	_tick_exclusions(delta)
 	_tick_seven_m_ready(delta)
 	_tick_wall_cue()
@@ -2496,8 +2504,27 @@ func _refresh_hud() -> void:
 		hud.set_period(current_period, periods_total)
 	if hud and hud.has_method("set_aim_mode"):
 		hud.set_aim_mode(_aim_mode_label())
+	_sync_arena_scoreboard()
 	_update_shapes_hud()
 	_update_stats_hud(false)
+
+
+## GFX-M4: keep hanging arena scoreboard in sync with HUD score/clock.
+func _sync_arena_scoreboard() -> void:
+	var court := _find_court()
+	if court == null or not court.has_method("set_arena_scoreboard"):
+		return
+	court.set_arena_scoreboard(score_home, score_away, clock_remaining, current_period, periods_total)
+
+
+func _find_court() -> Court:
+	var node := get_node_or_null("Court")
+	if node is Court:
+		return node as Court
+	for child in get_children():
+		if child is Court:
+			return child as Court
+	return null
 
 
 func _update_stats_hud(force_visible: bool = false) -> void:
