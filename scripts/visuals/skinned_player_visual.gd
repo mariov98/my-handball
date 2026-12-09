@@ -1,12 +1,13 @@
 extends Node3D
 class_name SkinnedPlayerVisual
 
-## Reusable GFX-M1→M3 player visual: Quaternius CC0 humanoid (glTF) with
+## Reusable GFX-M1→M5 player visual: Quaternius CC0 humanoid (glTF) with
 ## Skeleton3D + AnimationPlayer. Scale target: 1 unit = 1 m, standing ≈ 1.90 m.
 ## Ball attach lives on Fist.R via a BoneAttachment3D named HandR.
 ## GFX-M2: landing recovery, Walk/Run/Sprint gait, carry variants.
 ## GFX-M3: catch / pass / shoot / dribble synced to gameplay events; throw overlay
 ## seeks Shoot_OneHanded to craft phases. ANM-007 — simulation owns success.
+## GFX-M5: Shirt/Pants surface tint + jersey numbers (Label3D on Torso).
 ## No dedicated GK dive/ready clips in pack — modular GK proxies remain.
 
 const CHARACTER_SCENE := "res://assets/characters/CHR_Player_Base.glb"
@@ -56,13 +57,28 @@ const PHASE_RELEASE := 3
 const PHASE_FOLLOW := 4
 const PHASE_LAND := 5
 
+## Quaternius Casual_Male Body ArrayMesh surface indices (no albedo textures).
+const SURF_SKIN := 0
+const SURF_SHIRT := 1
+const SURF_PANTS := 2
+const SURF_BELT := 3
+const SURF_FACE := 4
+const SURF_HAIR := 5
+
 var _model: Node3D
 var _skeleton: Skeleton3D
 var _anim: AnimationPlayer
 var _body_mesh: MeshInstance3D
 var _hand_attach: BoneAttachment3D
 var ball_attach: Marker3D
-var _kit_mat: StandardMaterial3D
+var _shirt_mat: StandardMaterial3D
+var _pants_mat: StandardMaterial3D
+var _belt_mat: StandardMaterial3D
+var _kit_color: Color = Color(0.12, 0.42, 0.92)
+var _shorts_color: Color = Color(0.08, 0.22, 0.55)
+var _jersey_number: int = 0
+var _number_back: Label3D
+var _number_chest: Label3D
 var _current_clip: String = ""
 var _blend_s: float = 0.18
 var _was_airborne: bool = false
@@ -150,16 +166,158 @@ func hand_node() -> Node3D:
 	return _hand_attach
 
 
-func apply_kit_tint(kit: Color) -> void:
+## Home/Away kit colours on Shirt/Pants surfaces (Skin/Face/Hair untouched).
+## `shorts` empty → darkened primary. Keeps skeleton / clips / HandR intact.
+func apply_kit_tint(kit: Color, shorts: Color = Color(0, 0, 0, 0)) -> void:
 	if _body_mesh == null:
 		return
-	if _kit_mat == null:
-		_kit_mat = StandardMaterial3D.new()
-		_kit_mat.roughness = 0.62
-		_kit_mat.metallic = 0.0
-	# Keep value so shading still reads; push hue toward team kit.
-	_kit_mat.albedo_color = kit.lerp(Color(0.75, 0.7, 0.65), 0.35)
-	_body_mesh.material_override = _kit_mat
+	_kit_color = kit
+	if shorts.a <= 0.001:
+		_shorts_color = kit.darkened(0.18)
+	else:
+		_shorts_color = shorts
+	if _shirt_mat == null:
+		_shirt_mat = StandardMaterial3D.new()
+		_shirt_mat.roughness = 0.58
+		_shirt_mat.metallic = 0.0
+	if _pants_mat == null:
+		_pants_mat = StandardMaterial3D.new()
+		_pants_mat.roughness = 0.62
+		_pants_mat.metallic = 0.0
+	if _belt_mat == null:
+		_belt_mat = StandardMaterial3D.new()
+		_belt_mat.roughness = 0.7
+		_belt_mat.metallic = 0.05
+	# Prefer saturated team hue; slight fabric wash so lighting still reads.
+	_shirt_mat.albedo_color = kit.lerp(Color(0.88, 0.86, 0.82), 0.12)
+	_pants_mat.albedo_color = _shorts_color.lerp(Color(0.55, 0.52, 0.48), 0.18)
+	_belt_mat.albedo_color = _shorts_color.darkened(0.35)
+	# Surface overrides — never whole-mesh material_override (that painted skin).
+	_body_mesh.material_override = null
+	_body_mesh.set_surface_override_material(SURF_SHIRT, _shirt_mat)
+	_body_mesh.set_surface_override_material(SURF_PANTS, _pants_mat)
+	_body_mesh.set_surface_override_material(SURF_BELT, _belt_mat)
+	_refresh_number_contrast()
+
+
+func set_jersey_number(number: int) -> void:
+	_jersey_number = maxi(0, number)
+	_ensure_number_labels()
+	var txt := str(_jersey_number) if _jersey_number > 0 else ""
+	if _number_back:
+		_number_back.text = txt
+	if _number_chest:
+		_number_chest.text = txt
+	_refresh_number_contrast()
+	_sync_number_transforms()
+
+
+func jersey_number() -> int:
+	return _jersey_number
+
+
+func kit_color() -> Color:
+	return _kit_color
+
+
+func shirt_albedo() -> Color:
+	if _shirt_mat:
+		return _shirt_mat.albedo_color
+	return _kit_color
+
+
+func has_jersey_number() -> bool:
+	return (
+		_jersey_number > 0
+		and _number_back != null
+		and not _number_back.text.strip_edges().is_empty()
+	)
+
+
+func number_back_label() -> Label3D:
+	return _number_back
+
+
+func _ensure_number_labels() -> void:
+	if _number_back != null and is_instance_valid(_number_back):
+		return
+	# Labels live on this node (unscaled), not under the metric-scaled glTF,
+	# so court-readable size is independent of CHR pack scale.
+	_number_back = _make_number_label("JerseyNumberBack")
+	_number_back.font_size = 140
+	add_child(_number_back)
+
+	_number_chest = _make_number_label("JerseyNumberChest")
+	_number_chest.font_size = 88
+	add_child(_number_chest)
+	_sync_number_transforms()
+
+
+func _make_number_label(node_name: String) -> Label3D:
+	var label := Label3D.new()
+	label.name = node_name
+	# Fixed to body facing (not full billboard) so back/chest read as kit print.
+	label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	label.pixel_size = 0.0065
+	label.outline_size = 16
+	label.modulate = Color(0.98, 0.98, 0.98)
+	label.outline_modulate = Color(0.05, 0.06, 0.08, 0.9)
+	label.no_depth_test = false
+	label.render_priority = 4
+	label.shaded = false
+	label.double_sided = true
+	return label
+
+
+## Keep numbers on Torso in this node's local space (metres).
+func _sync_number_transforms() -> void:
+	if _number_back == null and _number_chest == null:
+		return
+	var torso_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, 1.15, 0.0))
+	if _skeleton != null and _model != null:
+		var bone_name := "Torso"
+		if _skeleton.find_bone(bone_name) < 0:
+			bone_name = "Abdomen"
+		if _skeleton.find_bone(bone_name) < 0:
+			bone_name = "Hips"
+		var bone_idx := _skeleton.find_bone(bone_name)
+		if bone_idx >= 0:
+			# Skeleton pose → model local → SkinnedPlayerVisual local.
+			var skel_pose := _skeleton.get_bone_global_pose(bone_idx)
+			torso_xf = _model.transform * _skeleton.transform * skel_pose
+	var origin := torso_xf.origin
+	# Model rests facing −Z; back number sits behind the jersey, chest in front.
+	var forward := -torso_xf.basis.z.normalized()
+	var up := torso_xf.basis.y.normalized()
+	if up.length_squared() < 0.01:
+		up = Vector3.UP
+	if forward.length_squared() < 0.01:
+		forward = Vector3(0, 0, -1)
+	if _number_back:
+		_number_back.position = origin + up * 0.05 - forward * 0.17
+		_number_back.rotation = Vector3(0.0, PI, 0.0)
+	if _number_chest:
+		_number_chest.position = origin + up * 0.01 + forward * 0.15
+		_number_chest.rotation = Vector3.ZERO
+
+
+func _refresh_number_contrast() -> void:
+	if _number_back == null and _number_chest == null:
+		return
+	var lum := _kit_color.r * 0.299 + _kit_color.g * 0.587 + _kit_color.b * 0.114
+	var fill: Color
+	var outline: Color
+	if lum > 0.55:
+		fill = Color(0.08, 0.09, 0.12)
+		outline = Color(0.95, 0.95, 0.97, 0.75)
+	else:
+		fill = Color(0.98, 0.98, 0.99)
+		outline = Color(0.05, 0.06, 0.08, 0.9)
+	for label in [_number_back, _number_chest]:
+		if label == null:
+			continue
+		label.modulate = fill
+		label.outline_modulate = outline
 
 
 ## Primary locomotion driver. `delta` enables landing / catch countdown.
@@ -173,6 +331,7 @@ func set_locomotion(
 	delta: float = 0.016,
 	dribbling: bool = false
 ) -> void:
+	_sync_number_transforms()
 	if _anim == null:
 		return
 	if force_idle:

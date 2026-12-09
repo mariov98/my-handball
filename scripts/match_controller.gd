@@ -428,6 +428,13 @@ func _ready() -> void:
 		sn_arena.set_script(arena_shot)
 		add_child(sn_arena)
 		return
+	if "--screenshot-kits" in user_args:
+		await _run_kickoff(0, "Kickoff")
+		var kits_shot := load("res://scripts/screenshot_kits.gd") as GDScript
+		var sn_kits := Node.new()
+		sn_kits.set_script(kits_shot)
+		add_child(sn_kits)
+		return
 	if "--screenshot" in user_args:
 		# Kickoff first so the HUD clock/score are on screen, then capture.
 		await _run_kickoff(0, "Kickoff")
@@ -2678,14 +2685,16 @@ func _apply_kit_variants() -> void:
 	var away_c := MetaMode.kit_tint_for_team(1)
 	for p in _home_players:
 		p.body_color = home_c.darkened(0.15) if p.is_goalkeeper else home_c
-		if p._body_mat:
+		if p.has_method("refresh_kit_appearance"):
+			p.refresh_kit_appearance()
+		elif p._body_mat:
 			p._body_mat.albedo_color = p.body_color
-			p._body_mat.emission = p.body_color.darkened(0.25)
 	for p in _away_players:
 		p.body_color = away_c.darkened(0.15) if p.is_goalkeeper else away_c
-		if p._body_mat:
+		if p.has_method("refresh_kit_appearance"):
+			p.refresh_kit_appearance()
+		elif p._body_mat:
 			p._body_mat.albedo_color = p.body_color
-			p._body_mat.emission = p.body_color.darkened(0.25)
 
 
 func _ensure_away_hotseat() -> void:

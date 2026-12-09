@@ -229,27 +229,28 @@ Readability and juice **without** reworking gameplay systems. Engine materials +
 | Feature | How it feels in play |
 |---------|----------------------|
 | **Court materials** | Warm indoor wood floor, brighter lines, blue/red crease tints, red goal posts + white net, low sideline boards, hall lighting. |
-| **Team kits** | Punchier Home blue / Away red, white chest stripe, socks/shoes/shoulders, skin-tone heads, selection rim on the controlled player. |
+| **Team kits** | Punchier Home blue / Away red, white chest stripe, socks/shoes/shoulders, skin-tone heads, selection rim on the controlled player. Esc → **K** cycles kit packs. |
 | **Ball** | Glossy handball orange with dark seam rings; **mesh trail** while the free ball flies (works under OpenGL3). |
 | **Goal juice** | Slow-mo (`Engine.time_scale`), full-screen flash, scale-punch **GOAL! HOME/AWAY** banner, score label bump — then kickoff as before. |
 
 ### Intentional skips (Phase 5)
 
-- No full kit editor / stadium crowd polish (see visual-graphics GFX-M5; GFX-M4 lite stands/ads/scoreboard are in).
+- No full kit editor / stadium crowd polish (see visual-graphics; GFX-M4 lite arena + GFX-M5 lite kits/numbers are in).
 - No career / sim depth (Phase 6).
 - Trail is mesh dots (not GPU particles) so headless / llvmpipe smoke stays green.
 
-### GFX-M1 → GFX-M4 player + arena visual (post Phase 5)
+### GFX-M1 → GFX-M5 player + arena + kits (post Phase 5)
 
 | Feature | How it feels in play |
 |---------|----------------------|
-| **Skinned silhouette** | Quaternius Casual_Male glTF (CC0) replaces cubic-only look; kit tint by team color. |
+| **Skinned silhouette** | Quaternius Casual_Male glTF (CC0) replaces cubic-only look; Shirt/Pants surface tint by team kit. |
 | **Skeleton + clips** | Idle / Walk / Run / Sprint (faster Run) / Jump + landing recovery; Walk_Carry / Run_Carry when moving with ball. |
 | **Ball attach** | Possessed ball follows `Fist.R` via BoneAttachment `HandR` through jump/land/actions. |
 | **Handball actions** | Catch uses `PickUp`; pass/shoot seek `Shoot_OneHanded` to craft phases; dribble uses free-hand Walk/Run. Visual-only — sim owns success (ANM-007). |
 | **Pose proxies** | Modular hair→feet stay for fake/GK craft + foul regions; throw proxies skipped when skinned covers the pose. |
 | **GK gap** | Pack has no dive/ready clips — modular GK poses remain. |
 | **Arena (GFX-M4 lite)** | Tiered stands, ad board placeholders, hanging scoreboard + HUD strip, hall floods for mid-court readability. No crowd sim / paid packs. |
+| **Kits (GFX-M5 lite)** | Home≠Away Shirt/Pants colours; chest + back jersey numbers on Torso; Esc → **K** kit packs retint without swapping the model. No full kit editor. |
 
 ## Phase 4 — tactics lite (still in)
 
@@ -341,7 +342,7 @@ scenes/main/        main.tscn (run/main_scene — Play Match / Training / Quit)
 scenes/match/       match.tscn, camera_rig.tscn
 scenes/ui/          hud.tscn
 scripts/            match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
-  visuals/          SkinnedPlayerVisual (GFX-M1→M3 Skeleton3D locomotion + actions)
+  visuals/          SkinnedPlayerVisual (GFX-M1→M5 Skeleton3D locomotion + actions + kit/numbers)
   scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
   simulation/       MatchSimulation, MatchPlayState, PlayerRegistry, BallState, RestartOrchestration, events, stats
   gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + ShotPassOrchestration + ControlHandoff
@@ -448,11 +449,12 @@ resources/          players sample .tres; rules/default_competition_ruleset.tres
 godot --path . -- --smoke
 ```
 
-Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1→M4** skinned Skeleton3D + locomotion/landing + catch/pass/shoot/dribble + arena presentation asserts.
+Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1→M5** skinned Skeleton3D + locomotion/landing + catch/pass/shoot/dribble + arena presentation + kit/numbers asserts.
 
 Headless / CI tip: prefer `--rendering-driver opengl3` under `xvfb-run` when Vulkan is unavailable.
 
-Arena screenshot helper: `godot --path . -- --screenshot-arena` writes `user://gfx-m4-arena.png`.
+Arena screenshot helper: `godot --path . -- --screenshot-arena` writes `user://gfx-m4-arena.png`.  
+Kits screenshot helper: `godot --path . -- --screenshot-kits` writes `user://gfx-m5-kits.png`.
 
 ## Visual checklist (GFX)
 
@@ -462,7 +464,7 @@ See Project store doc `docs/visual-graphics-requirements-v1.md` for the full gra
 - [x] GFX-M2 player animation (walk/run/sprint/jump/land + hand attach; throw overlay visual-only)
 - [x] GFX-M3 handball action clips synced to craft (catch/pass/shoot/dribble; GK gap documented)
 - [x] GFX-M4 arena presentation (lite stands / ads / scoreboard / lighting / HUD strip)
-- [ ] GFX-M5 kit / appearance customization
+- [x] GFX-M5 kit / numbers customization (lite Shirt/Pants tint + jersey numbers; no full editor)
 
 ## License
 

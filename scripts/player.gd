@@ -3181,10 +3181,24 @@ func _update_control_indicator(_delta: float) -> void:
 	_control_ring.scale = Vector3(pulse, pulse, 1.0)
 
 
+## Jersey number shown on skinned kit (1-based roster slot). GK #1, LW #2, …
+func jersey_number() -> int:
+	return player_index + 1
+
+
+## Re-apply kit tint + number after MetaMode kit pack changes (Esc → K).
+func refresh_kit_appearance() -> void:
+	_apply_team_material()
+
+
 func _apply_team_material() -> void:
 	_cache_body_refs()
 	if uses_skinned_visual() and _skinned:
-		_skinned.apply_kit_tint(body_color)
+		var shorts := MetaMode.kit_shorts_for_team(team_id)
+		if is_goalkeeper:
+			shorts = body_color.darkened(0.22)
+		_skinned.apply_kit_tint(body_color, shorts)
+		_skinned.set_jersey_number(jersey_number())
 	if _mesh == null:
 		return
 	# Kit torso — matte fabric, no robot glow.

@@ -28,5 +28,10 @@
 | Dedicated dribble clip | Free-hand Walk/Run while `dribbling` (not Carry) |
 | GK dive / ready / save clips | **Not in pack** — modular GK pose proxies remain |
 | Defensive block / lateral specialty clips | Locomotion Walk/Run only; RecieveHit unused |
+| Authored kit textures / multi-mesh clothing | GFX-M5 lite uses Shirt/Pants/Belt surface tint + Label3D numbers |
+
+### GFX-M5 kit notes
+
+Body ArrayMesh surfaces: Skin, Shirt, Pants, Belt, Face, Hair (no albedo textures). Team kits tint Shirt/Pants/Belt only; jersey numbers are Label3D on the Torso bone (chest + back).
 
 Unused pack clips (Death, Defeat, Punch, Roll, SwordSlash, Victory, RecieveHit, StandUp) remain in the GLB but are not driven by gameplay.
