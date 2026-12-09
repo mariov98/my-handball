@@ -46,6 +46,9 @@ var stats_label: Label
 var _goal_crosshair: Control
 var _help_overlay: ColorRect
 var _help_text: Label
+## GFX-M4: broadcast-style score strip behind score / clock / period.
+var _scoreboard_strip: ColorRect
+var _scoreboard_accent: ColorRect
 
 var _steps_pulse: Tween
 var _goal_tween: Tween
@@ -66,6 +69,7 @@ func _ready() -> void:
 		power_bar.value = 0.0
 	help_label.text = "PASS: RMB/G/RB · Esc/F1 help · WASD · Shift sprint · Space jump · V dribble · LMB/E/RT shoot · ,/. sub · Q cycle"
 	_ensure_flash_overlay()
+	_ensure_scoreboard_strip()
 	_ensure_hold_label()
 	_ensure_shapes_label()
 	_ensure_stamina_label()
@@ -79,7 +83,21 @@ func _ready() -> void:
 
 
 func set_score(home: int, away: int) -> void:
-	score_label.text = "Home %d  —  Away %d" % [home, away]
+	_ensure_scoreboard_strip()
+	score_label.text = "HOME  %d   —   %d  AWAY" % [home, away]
+
+
+## GFX-M4: match presentation strip exists (scoreboard chrome, not career/online).
+func has_presentation_strip() -> bool:
+	_ensure_scoreboard_strip()
+	return (
+		_scoreboard_strip != null
+		and is_instance_valid(_scoreboard_strip)
+		and _scoreboard_strip.visible
+		and score_label != null
+		and clock_label != null
+		and period_label != null
+	)
 
 
 func set_clock(seconds: float) -> void:
@@ -671,6 +689,54 @@ func _ensure_flash_overlay() -> void:
 	$Root.add_child(_flash_rect)
 	# Keep flash under banners so GOAL text stays readable.
 	$Root.move_child(_flash_rect, 0)
+
+
+## GFX-M4: compact broadcast scoreboard chrome behind score / clock / period.
+func _ensure_scoreboard_strip() -> void:
+	if _scoreboard_strip and is_instance_valid(_scoreboard_strip):
+		return
+	var existing := get_node_or_null("Root/ScoreboardStrip") as ColorRect
+	if existing:
+		_scoreboard_strip = existing
+	else:
+		_scoreboard_strip = ColorRect.new()
+		_scoreboard_strip.name = "ScoreboardStrip"
+		_scoreboard_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_scoreboard_strip.color = Color(0.05, 0.07, 0.1, 0.78)
+		$Root.add_child(_scoreboard_strip)
+	_scoreboard_strip.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_scoreboard_strip.offset_left = 360.0
+	_scoreboard_strip.offset_right = -360.0
+	_scoreboard_strip.offset_top = 8.0
+	_scoreboard_strip.offset_bottom = 86.0
+	_scoreboard_strip.visible = true
+	# Accent bar under the strip (reads like LED board edge).
+	var accent_existing := get_node_or_null("Root/ScoreboardAccent") as ColorRect
+	if accent_existing:
+		_scoreboard_accent = accent_existing
+	else:
+		_scoreboard_accent = ColorRect.new()
+		_scoreboard_accent.name = "ScoreboardAccent"
+		_scoreboard_accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_scoreboard_accent.color = Color(0.35, 0.72, 1.0, 0.85)
+		$Root.add_child(_scoreboard_accent)
+	_scoreboard_accent.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_scoreboard_accent.offset_left = 360.0
+	_scoreboard_accent.offset_right = -360.0
+	_scoreboard_accent.offset_top = 86.0
+	_scoreboard_accent.offset_bottom = 90.0
+	_scoreboard_accent.visible = true
+	# Keep strip behind score / clock / period labels.
+	var root := $Root as Control
+	root.move_child(_scoreboard_strip, 0)
+	root.move_child(_scoreboard_accent, 1)
+	if score_label:
+		score_label.add_theme_font_size_override("font_size", 26)
+		score_label.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0, 1.0))
+	if clock_label:
+		clock_label.add_theme_color_override("font_color", Color(1.0, 0.93, 0.62, 1.0))
+	if period_label:
+		period_label.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 1.0))
 
 
 func _ensure_hold_label() -> void:

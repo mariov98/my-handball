@@ -20,6 +20,7 @@ func should_boot_match_directly() -> bool:
 		"--screenshot-phase4",
 		"--screenshot-phase5",
 		"--screenshot-camera-feel",
+		"--screenshot-arena",
 	]:
 		if flag in args:
 			return true
