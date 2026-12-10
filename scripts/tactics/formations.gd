@@ -28,14 +28,14 @@ const THREE_BACK_DEPTH_M := 7.6 ## 3-2-1 back wall (wings + pivot).
 const WALL_GAP_M := CompetitionRuleset.DEFAULT_WALL_GAP_M ## FT wall (~3 m / R3.1).
 const RESTART_GAP_M := CompetitionRuleset.DEFAULT_RESTART_GAP_M ## Throw-in / goal-throw hold-back.
 ## Occupation: keep attack width / defense lanes from stacking (playtest spacing).
-const MIN_TEAMMATE_SEP_M := 3.05
-const CLEAR_OUT_SEP_M := 3.5
-const MARK_PRESSURE_M := 2.05 ## Stand this far ball-side of the mark toward own goal.
+const MIN_TEAMMATE_SEP_M := 3.25
+const CLEAR_OUT_SEP_M := 3.7
+const MARK_PRESSURE_M := 2.25 ## Stand this far ball-side of the mark toward own goal.
 const HELP_COVER_BLEND := 0.38 ## How hard weak-side help shades to cutter/pivot.
 const BALL_SIDE_SLIDE_NEAR := 0.28 ## Ball-side lane slide (nearby roles).
 const BALL_SIDE_SLIDE_FAR := 0.06 ## Weak-side holds width — no stack on ball.
 ## Soft anti-clump vs opponents (attack/defense shouldn't nest).
-const MIN_OPPONENT_SEP_M := 1.55
+const MIN_OPPONENT_SEP_M := 1.75
 ## Wave 6: Kempa / 9 m shoot heuristics.
 const KEMPA_GOAL_DEPTH_M := 9.0 ## Max distance from opponent goal for Kempa redirect.
 const NINE_METER_SHOT_MIN_M := 8.2
@@ -282,23 +282,23 @@ static func attack_slot(player: Player, ball_pos: Vector3) -> Vector3:
 		deep_ball = progress > 0.55 and absf(ball_pos.z - goal_z) < 14.0
 
 	# Wider occupation — wings hug sideline; backs stay in shooting belt lanes.
-	var wing_x := 8.3 if shape == AttackShape.CRASH else 8.0
+	var wing_x := 8.5 if shape == AttackShape.CRASH else 8.2
 	var slot := Vector3.ZERO
 	match role:
 		Role.LEFT_WING:
 			slot = Vector3(-wing_x + ball_x * 0.04, 0.0, goal_z - attack_sign * ATTACK_ARC_M)
-			slot.x = clampf(slot.x, -8.9, -5.4)
+			slot.x = clampf(slot.x, -9.0, -5.5)
 		Role.RIGHT_WING:
 			slot = Vector3(wing_x + ball_x * 0.04, 0.0, goal_z - attack_sign * ATTACK_ARC_M)
-			slot.x = clampf(slot.x, 5.4, 8.9)
+			slot.x = clampf(slot.x, 5.5, 9.0)
 		Role.LEFT_BACK:
 			var lb_depth := PIVOT_DEPTH_M + 2.4 if (shape == AttackShape.CRASH and deep_ball) else HALFBACK_DEPTH_M
-			slot = Vector3(-5.1 + ball_x * 0.08, 0.0, goal_z - attack_sign * lb_depth)
-			slot.x = clampf(slot.x, -7.4, -2.8)
+			slot = Vector3(-5.3 + ball_x * 0.08, 0.0, goal_z - attack_sign * lb_depth)
+			slot.x = clampf(slot.x, -7.6, -2.9)
 		Role.RIGHT_BACK:
 			var rb_depth := PIVOT_DEPTH_M + 2.4 if (shape == AttackShape.CRASH and deep_ball) else HALFBACK_DEPTH_M
-			slot = Vector3(5.1 + ball_x * 0.08, 0.0, goal_z - attack_sign * rb_depth)
-			slot.x = clampf(slot.x, 2.8, 7.4)
+			slot = Vector3(5.3 + ball_x * 0.08, 0.0, goal_z - attack_sign * rb_depth)
+			slot.x = clampf(slot.x, 2.9, 7.6)
 		Role.CENTER_BACK:
 			if shape == AttackShape.CRASH and deep_ball:
 				# Crash: CB can float behind the line as a shooting option.
@@ -864,7 +864,7 @@ static func apply_opponent_spacing(
 			else:
 				delta = Vector3(0.0, 0.0, -1.0 if player.team_id == 0 else 1.0)
 			d = 0.05
-		out += delta.normalized() * (min_sep - d) * 0.85
+		out += delta.normalized() * (min_sep - d) * 0.95
 	return _legalize_outfield(out, player.team_id)
 
 

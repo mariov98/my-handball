@@ -36,10 +36,10 @@ const BLOCK_TRACE_LEN := 9.5
 const PASS_IMPULSE_MIN := ShotPassOrchestration.PASS_IMPULSE_MIN
 const PASS_IMPULSE_MAX := ShotPassOrchestration.PASS_IMPULSE_MAX
 ## Core-loop feel: free ball / stalled attack soft-lock guards (R4.1).
-const LOOP_FREE_BALL_S := 3.6
-const LOOP_STALL_NO_PROGRESS_S := 6.5
-const LOOP_STALL_MIN_POSSESSION_S := 4.5
-const LOOP_PROGRESS_EPS_M := 0.85
+const LOOP_FREE_BALL_S := 2.9
+const LOOP_STALL_NO_PROGRESS_S := 5.2
+const LOOP_STALL_MIN_POSSESSION_S := 3.6
+const LOOP_PROGRESS_EPS_M := 0.75
 
 @export var home_team_path: NodePath
 @export var away_team_path: NodePath

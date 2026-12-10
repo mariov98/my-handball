@@ -449,7 +449,7 @@ resources/          players sample .tres; rules/default_competition_ruleset.tres
 godot --path . -- --smoke
 ```
 
-Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1→M5** skinned Skeleton3D + locomotion/landing + catch/pass/shoot/dribble + arena presentation + kit/numbers asserts.
+Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1→M5** skinned Skeleton3D + locomotion/landing + catch/pass/shoot/dribble + arena presentation + kit/numbers + **playtest feel** (aim/pass/spacing/AI soft-lock) asserts.
 
 Headless / CI tip: prefer `--rendering-driver opengl3` under `xvfb-run` when Vulkan is unavailable.
 
