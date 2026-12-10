@@ -41,9 +41,9 @@ const BODY_RADIUS := 0.32
 const VISUAL_HEIGHT_M := 1.90
 ## Soft push when capsules nest (teleport residue / AI stack). Not a hard lock.
 ## Stronger anti-clump so attack/defense don't sit on top of each other.
-const SEPARATION_PUSH := 19.5
+const SEPARATION_PUSH := 22.0
 ## Extra planar gap beyond 2× body radius for soft depenetration.
-const SEPARATION_EXTRA_M := 0.28
+const SEPARATION_EXTRA_M := 0.36
 ## Physics layers: 1=court, 2=player (see project.godot layer_names).
 const COLLISION_LAYER_PLAYER := 2
 const COLLISION_MASK_COURT_AND_PLAYERS := 1 | 2
@@ -59,18 +59,18 @@ const AI_BLOCK_SPEED_SCALE := 0.94
 const AI_ATTACK_SPEED_SCALE := 0.86
 const AI_GK_SPEED_SCALE := 0.78
 const AI_GK_TRACK_SPEED_SCALE := 1.05
-const AI_SHOOT_RANGE := 10.5
+const AI_SHOOT_RANGE := 11.0
 ## Near crease: take the shot unless a clean forward escape exists.
-const AI_CREASE_SHOT_RANGE := 8.4
+const AI_CREASE_SHOT_RANGE := 8.8
 const AI_SHOOT_COOLDOWN := 1.0
-const AI_PASS_COOLDOWN := 0.50
+const AI_PASS_COOLDOWN := 0.45
 const AI_BLOCK_DEPTH := 4.5
 ## Defender inside this range → prefer pass over forcing a shot.
 const AI_PRESSURE_RANGE := 3.15
 ## Carry distance that reads as "last step" before traveling (~3 plants).
 const AI_STEP_WARN_DIST := 2.5
 ## Wall-clock possession without a release → force pass/shot (dead-attack guard).
-const AI_POSSESSION_FORCE_S := 3.35
+const AI_POSSESSION_FORCE_S := 2.85
 ## Only circulate when this far from the attacked goal (was 8.5 — stalled 9 m looks).
 const AI_CIRCULATE_DIST := 11.5
 ## Readable contest window while marking / closing out (not a teleport steal).
@@ -80,7 +80,7 @@ const AI_CONTEST_CLOSE_M := 4.4
 const CONTEST_SHOT_AGE_MS := 1300
 const CONTEST_PASS_AGE_MS := 900
 ## Lane openness below this under pressure → treat as contested hold (prefer other outlet).
-const AI_PRESSURE_LANE_MIN := 0.42
+const AI_PRESSURE_LANE_MIN := 0.38
 
 # Phase 3 GK dive
 const DIVE_DURATION := 0.55
@@ -1244,7 +1244,7 @@ func _apply_soft_player_separation() -> void:
 		# Opposing teams push a touch harder so marks don't nest inside attackers.
 		var push := SEPARATION_PUSH
 		if other.team_id != team_id:
-			push *= 1.18
+			push *= 1.28
 		velocity.x += dir.x * penetration * push
 		velocity.z += dir.z * penetration * push
 
@@ -1693,7 +1693,7 @@ func _ai_attack_with_ball(_delta: float) -> Vector3:
 	var pass_target := _ai_pass_target()
 	var forward_pass := _ai_pass_is_forward(pass_target)
 	var shot_lane := Formations.shot_lane_openness(me, team_id, _ai_opponent_roster())
-	var open_shot := (not under_pressure or shot_lane >= 0.52) and dist <= AI_SHOOT_RANGE
+	var open_shot := (not under_pressure or shot_lane >= 0.46) and dist <= AI_SHOOT_RANGE
 	var crease_look := dist <= AI_CREASE_SHOT_RANGE
 	var force_release := must_release or _ai_possess_t >= AI_POSSESSION_FORCE_S
 	var nine_m := Formations.should_take_nine_meter_shot(
@@ -1720,7 +1720,7 @@ func _ai_attack_with_ball(_delta: float) -> Vector3:
 				Vector3(goal.x + fake_jab_side * 1.4, 0.0, goal.z)
 			)) * AI_ATTACK_SPEED_SCALE
 	# Feel: slightly lower lane bar for backs in the shooting belt.
-	var belt_look: bool = dist >= 8.0 and dist <= AI_SHOOT_RANGE and shot_lane >= 0.45
+	var belt_look: bool = dist >= 8.0 and dist <= AI_SHOOT_RANGE and shot_lane >= 0.40
 	var facing_man := Formations.facing_defense_of(self) == Formations.DefenseShape.INDIVIDUAL
 	var side_outlet := _ai_pass_is_side_outlet(pass_target)
 	# Arch §8.6 / AI-001–002: UtilityEvaluator scores pass/shoot/move; ActionPipeline still gates craft.
@@ -1810,7 +1810,7 @@ func _ai_attack_carrier_heuristic_release(
 		open_shot
 		or nine_m
 		or belt_look
-		or (crease_look and (not under_pressure or shot_lane >= 0.38 or force_release))
+		or (crease_look and (not under_pressure or shot_lane >= 0.32 or force_release))
 		or (force_release and (pass_target == null or not forward_pass or open_shot or crease_look))
 	)
 	if match_ball != null and should_shoot and not fake_active:
@@ -1920,30 +1920,35 @@ func _ai_pass_target() -> Player:
 		var openness := Formations.pass_lane_openness(
 			global_position, recv.global_position, opponents
 		)
-		score += openness * 2.4
+		score += openness * 2.8
 		# Core-loop feel: punish back-passes so attacks advance or end.
 		var attack_sign := 1.0 if team_id == 0 else -1.0
 		var toward := (recv.global_position.z - global_position.z) * attack_sign
 		if toward < -1.2:
-			score -= 4.8
+			score -= 5.2
 		elif toward > 1.0:
-			score += 1.6
+			score += 1.9
 		# Under mark: prefer clear forward/side outlets over contested holds.
 		if under_pressure:
 			if openness < AI_PRESSURE_LANE_MIN:
-				score -= 4.5
+				score -= 5.5
 			else:
-				score += openness * 2.2
+				score += openness * 2.8
 			if _ai_pass_is_side_outlet(recv) and openness >= AI_PRESSURE_LANE_MIN:
-				score += 2.4
+				score += 2.8
 			if toward > 0.5 and openness >= AI_PRESSURE_LANE_MIN:
-				score += 1.8
+				score += 2.2
 		# R4.6a: vs man, strongly prefer clear lanes over contested ones.
 		if Formations.facing_defense_of(self) == Formations.DefenseShape.INDIVIDUAL:
 			if openness < 0.35:
-				score -= 3.5
+				score -= 4.2
 			else:
-				score += openness * 1.6
+				score += openness * 2.0
+		# Even without pressure, avoid dumping into a fully contested lane when a clear one exists.
+		elif openness < 0.28:
+			score -= 2.4
+		elif openness >= 0.7:
+			score += 1.1
 		# R4.8: feed an airborne jumper near the crease.
 		var jumper_air := not recv.is_on_floor() or recv.jump_shot_active
 		if Formations.kempa_eligible(recv, jumper_air):

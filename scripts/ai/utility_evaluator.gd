@@ -18,27 +18,29 @@ enum Candidate {
 const W_SHOT_LANE := 3.4
 const W_SHOT_DIST := 2.2
 const W_SHOT_PRESSURE := -1.8
-const W_SHOT_FORCE := 2.6
-const W_SHOT_NINE := 1.4
-const W_SHOT_CREASE := 1.8
-const W_SHOT_BELT := 1.1
+const W_SHOT_FORCE := 2.8
+const W_SHOT_NINE := 1.7
+const W_SHOT_CREASE := 2.2
+const W_SHOT_BELT := 1.5
 const W_SHOT_ATTR := 0.6
 
 const W_PASS_BASE := 1.0
 const W_PASS_FORWARD := 2.0
 const W_PASS_SIDE := 1.6
-const W_PASS_OPEN := 2.8
-const W_PASS_PRESSURE := 2.2
+const W_PASS_OPEN := 3.4
+const W_PASS_PRESSURE := 2.4
 const W_PASS_CIRCULATE := 1.5
 const W_PASS_FORCE := 2.4
 const W_PASS_MAN := 0.8
 const W_PASS_ATTR := 0.5
 const W_PASS_NO_TARGET := -99.0
+## Contested dump penalty when a clearer lane should be preferred (R4.6a).
+const W_PASS_CONTESTED := -2.4
 
 const W_MOVE_BASE := 1.2
 const W_MOVE_FAR := 1.0
-const W_MOVE_FORCE_PEN := -2.8
-const W_MOVE_OPEN_SHOT_PEN := -1.5
+const W_MOVE_FORCE_PEN := -3.2
+const W_MOVE_OPEN_SHOT_PEN := -1.8
 
 const W_MARK_BASE := 2.0
 const W_MARK_CLOSE := 1.5
@@ -179,6 +181,11 @@ static func score_pass(ctx: Dictionary) -> float:
 	if ctx.has("pass_openness"):
 		openness = float(ctx["pass_openness"])
 	score += W_PASS_OPEN * clampf(openness, 0.0, 1.0)
+	# Prefer clear lanes; punish contested dumps so AI finds the open outlet (R4.6a).
+	if openness < 0.35:
+		score += W_PASS_CONTESTED
+	elif openness >= 0.7:
+		score += 1.0
 	if bool(ctx.get("forward_pass", false)):
 		score += W_PASS_FORWARD
 	if bool(ctx.get("side_outlet", false)):
@@ -200,8 +207,12 @@ static func score_pass(ctx: Dictionary) -> float:
 	if bool(ctx.get("facing_man", false)) and bool(ctx.get("under_pressure", false)):
 		score += W_PASS_MAN
 	# Don't dump when a clear shot is on.
-	if bool(ctx.get("open_shot", false)) and dist <= 10.5:
-		score -= 2.0
+	if bool(ctx.get("open_shot", false)) and dist <= 11.0:
+		score -= 2.4
+	if bool(ctx.get("crease_look", false)) and float(ctx.get("shot_lane", 0.0)) >= 0.4:
+		score -= 1.2
+	if bool(ctx.get("belt_look", false)):
+		score -= 0.8
 	var attr := float(ctx.get("pass_attr", 50))
 	score += W_PASS_ATTR * ((attr - 50.0) / 50.0)
 	return score
