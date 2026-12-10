@@ -86,7 +86,7 @@ static func cycle_kit_variant() -> void:
 	save_career()
 
 
-## Procedural kit tint for visual pack substitute (§10.2 authored art).
+## Procedural kit tint for visual pack substitute (§10.2 authored art / GFX-M5).
 static func kit_tint_for_team(team_id: int) -> Color:
 	match kit_variant:
 		1:
@@ -95,3 +95,15 @@ static func kit_tint_for_team(team_id: int) -> Color:
 			return Color(0.08, 0.18, 0.38) if team_id == 0 else Color(0.55, 0.08, 0.28)
 		_:
 			return Color(0.12, 0.42, 0.92) if team_id == 0 else Color(0.92, 0.16, 0.14)
+
+
+## Shorts / pants companion colour (darkened primary + pack flavour).
+static func kit_shorts_for_team(team_id: int) -> Color:
+	var shirt := kit_tint_for_team(team_id)
+	match kit_variant:
+		1:
+			return Color(0.12, 0.34, 0.30) if team_id == 0 else Color(0.55, 0.28, 0.10)
+		2:
+			return Color(0.06, 0.12, 0.28) if team_id == 0 else Color(0.32, 0.06, 0.16)
+		_:
+			return shirt.darkened(0.18)

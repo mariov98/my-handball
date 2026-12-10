@@ -3141,6 +3141,93 @@ func _ready() -> void:
 		" court=", Court.HALF_LENGTH * 2.0, "x", Court.HALF_WIDTH * 2.0
 	)
 
+	# --- GFX-M5: home≠away kit tint + jersey numbers on skinned path; HandR intact ---
+	MetaMode.kit_variant = 0
+	match_node._apply_kit_variants()
+	await get_tree().process_frame
+	var home_out: Player = match_node._first_outfield(match_node._home_players)
+	var away_out: Player = match_node._first_outfield(match_node._away_players)
+	if home_out == null or away_out == null:
+		push_error("Smoke GFX-M5: need Home + Away outfield players")
+		get_tree().quit(1)
+		return
+	if not home_out.uses_skinned_visual() or not away_out.uses_skinned_visual():
+		push_error("Smoke GFX-M5: both sides should use skinned visuals")
+		get_tree().quit(1)
+		return
+	var home_sv := home_out.skinned_visual()
+	var away_sv := away_out.skinned_visual()
+	if home_sv == null or away_sv == null:
+		push_error("Smoke GFX-M5: SkinnedPlayerVisual missing")
+		get_tree().quit(1)
+		return
+	var home_shirt := home_sv.shirt_albedo()
+	var away_shirt := away_sv.shirt_albedo()
+	if home_shirt.is_equal_approx(away_shirt):
+		push_error("Smoke GFX-M5: Home and Away shirt colours must differ")
+		get_tree().quit(1)
+		return
+	var kit_dist := Vector3(
+		home_shirt.r - away_shirt.r,
+		home_shirt.g - away_shirt.g,
+		home_shirt.b - away_shirt.b
+	).length()
+	if kit_dist < 0.25:
+		push_error("Smoke GFX-M5: Home/Away kits not distinct enough (dist=%.3f)" % kit_dist)
+		get_tree().quit(1)
+		return
+	if not home_sv.has_jersey_number() or not away_sv.has_jersey_number():
+		push_error("Smoke GFX-M5: jersey numbers missing on skinned kits")
+		get_tree().quit(1)
+		return
+	if home_sv.jersey_number() != home_out.jersey_number():
+		push_error(
+			"Smoke GFX-M5: Home number mismatch visual=%d player=%d"
+			% [home_sv.jersey_number(), home_out.jersey_number()]
+		)
+		get_tree().quit(1)
+		return
+	var nb := home_sv.number_back_label()
+	if nb == null or nb.text.strip_edges().is_empty():
+		push_error("Smoke GFX-M5: back number Label3D missing/empty")
+		get_tree().quit(1)
+		return
+	# Kit pack cycle must retint skinned Shirt without breaking HandR.
+	var before_pack := home_sv.shirt_albedo()
+	MetaMode.kit_variant = 1
+	match_node._apply_kit_variants()
+	await get_tree().process_frame
+	var after_pack := home_sv.shirt_albedo()
+	if before_pack.is_equal_approx(after_pack):
+		push_error("Smoke GFX-M5: kit pack cycle should change Home shirt tint")
+		get_tree().quit(1)
+		return
+	MetaMode.kit_variant = 0
+	match_node._apply_kit_variants()
+	await get_tree().process_frame
+	var hand_r_m5 := home_sv.hand_node() as BoneAttachment3D
+	if hand_r_m5 == null or hand_r_m5.bone_name != "Fist.R":
+		push_error("Smoke GFX-M5: HandR must remain Fist.R BoneAttachment after kit apply")
+		get_tree().quit(1)
+		return
+	if home_sv.ball_attach == null or home_sv.ball_attach.get_parent() != hand_r_m5:
+		push_error("Smoke GFX-M5: BallAttach must stay under HandR after kit apply")
+		get_tree().quit(1)
+		return
+	# Locomotion still works after kit/number attach.
+	home_sv.set_locomotion(0.0, false, true)
+	if home_sv.current_clip() != "Idle":
+		push_error("Smoke GFX-M5: Idle locomotion broken after kit customize")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke GFX-M5 kits OK home≠away dist=",
+		"%.3f" % kit_dist,
+		" home_num=", home_sv.jersey_number(),
+		" away_num=", away_sv.jersey_number(),
+		" pack_retint=true hand=", hand_r_m5.name
+	)
+
 	# --- Wave 2: throw & jump motion (pass / shoot / jump pass / jump shot / wing) ---
 	_smoke_prepare_live(match_node, ball)
 	player = match_node.controlled_player
