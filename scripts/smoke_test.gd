@@ -6272,16 +6272,20 @@ func _ready() -> void:
 		push_error("Smoke aim: crosshair shots must not stack loft")
 		get_tree().quit(1)
 		return
-	if ShotCraft.JUMP_SCATTER_BAD > 0.08:
+	if ShotCraft.JUMP_SCATTER_BAD > 0.05:
 		push_error("Smoke aim: jump scatter should be tightened")
 		get_tree().quit(1)
 		return
+	if ShotCraft.MOUTH_ASSIST_MAX < 0.65 or ShotCraft.MOUTH_ASSIST_CROSSHAIR < 0.75:
+		push_error("Smoke aim: mouth assist should stay strong on charged/crosshair shots")
+		get_tree().quit(1)
+		return
 	# Pass soft-lock / wider cone / lead.
-	if PassCraft.CONE_DOT_MIN > 0.25 or PassCraft.ASSIST_BLEND < 0.55:
+	if PassCraft.CONE_DOT_MIN > 0.16 or PassCraft.ASSIST_BLEND < 0.68:
 		push_error("Smoke pass: cone/assist should favor teammate soft-lock")
 		get_tree().quit(1)
 		return
-	if PassCraft.LEAD_TIME_SCALE < 0.7 or PassCraft.MAX_LEAD_M < 2.0:
+	if PassCraft.LEAD_TIME_SCALE < 0.82 or PassCraft.MAX_LEAD_M < 2.4:
 		push_error("Smoke pass: lead should be more forgiving")
 		get_tree().quit(1)
 		return
@@ -6340,8 +6344,12 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	# Spacing: wider sep + mark pressure + opponent anti-clump.
-	if Formations.MIN_TEAMMATE_SEP_M < 2.9 or Formations.MARK_PRESSURE_M < 1.9:
+	if Formations.MIN_TEAMMATE_SEP_M < 3.15 or Formations.MARK_PRESSURE_M < 2.15:
 		push_error("Smoke spacing: teammate sep / mark pressure too tight")
+		get_tree().quit(1)
+		return
+	if Formations.MIN_OPPONENT_SEP_M < 1.65:
+		push_error("Smoke spacing: opponent stand-off too tight")
 		get_tree().quit(1)
 		return
 	var spaced := Formations.apply_teammate_spacing(
@@ -6395,6 +6403,136 @@ func _ready() -> void:
 		Formations.MIN_TEAMMATE_SEP_M,
 		" head_sphere=",
 		head_mi.mesh is SphereMesh
+	)
+
+	# --- Playtest feel pass (post GFX-M5): deepen aim / pass / spacing / AI / soft-locks ---
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	# Aim: extreme sideways face-aim still lands closer to the posts after assist.
+	var feel_from := Vector3(1.2, 1.25, 9.0)
+	var feel_raw := Vector3(1.0, 0.55, 0.25).normalized()
+	var feel_assist := ShotCraft.goal_mouth_assist(feel_from, feel_raw, 0, 1.0, true)
+	if absf(feel_assist.x) >= absf(feel_raw.x) * 0.9:
+		push_error("Smoke feel: charged crosshair assist must cut extreme lateral miss")
+		get_tree().quit(1)
+		return
+	if feel_assist.y > 0.55:
+		push_error("Smoke feel: mouth assist should keep charged aim under the bar")
+		get_tree().quit(1)
+		return
+	# Soft-lock + clear-lane scoring prefers forward mid-range over a contested dump.
+	var feel_passer: Player = null
+	var feel_clear: Player = null
+	var feel_contested: Player = null
+	for p in match_node._home_players:
+		if p.is_goalkeeper or p.on_bench or p.excluded:
+			continue
+		if feel_passer == null:
+			feel_passer = p
+		elif feel_clear == null:
+			feel_clear = p
+		elif feel_contested == null:
+			feel_contested = p
+			break
+	if feel_passer == null or feel_clear == null or feel_contested == null:
+		push_error("Smoke feel: need three home outfielders for lane preference")
+		get_tree().quit(1)
+		return
+	feel_passer.global_position = Vector3(0.0, feel_passer.start_position.y, 1.0)
+	# Clear mid-lane ahead; contested dump sits with a marker in the corridor.
+	feel_clear.global_position = Vector3(-4.8, feel_clear.start_position.y, 8.5)
+	feel_contested.global_position = Vector3(0.4, feel_contested.start_position.y, 7.0)
+	var feel_blocker: Player = null
+	for p in match_node._away_players:
+		if not p.is_goalkeeper and not p.on_bench and not p.excluded:
+			feel_blocker = p
+			break
+	if feel_blocker != null:
+		feel_blocker.global_position = Vector3(0.2, feel_blocker.start_position.y, 4.0)
+	var clear_open := Formations.pass_lane_openness(
+		feel_passer.global_position, feel_clear.global_position,
+		[feel_blocker] if feel_blocker else []
+	)
+	var contested_open := Formations.pass_lane_openness(
+		feel_passer.global_position, feel_contested.global_position,
+		[feel_blocker] if feel_blocker else []
+	)
+	if feel_blocker != null and contested_open >= clear_open:
+		push_error("Smoke feel: clear side lane should beat contested dump openness")
+		get_tree().quit(1)
+		return
+	# PassCraft CLEAR_LANE_SCORE: forward mid-range beats a short near dump in the cone.
+	var feel_near: Player = feel_contested
+	feel_near.global_position = Vector3(0.6, feel_near.start_position.y, 2.6)
+	feel_passer.rotation.y = 0.0
+	var mid_score := PassCraft.score_in_cone(
+		feel_passer, feel_clear, Vector3(0, 0, 1), 0
+	)
+	var near_score := PassCraft.score_in_cone(
+		feel_passer, feel_near, Vector3(0, 0, 1), 0
+	)
+	if mid_score <= near_score:
+		push_error("Smoke feel: PassCraft should prefer clear forward mid-lane over near dump")
+		get_tree().quit(1)
+		return
+	if PassCraft.CLEAR_LANE_SCORE < 1.0 or PassCraft.SOFT_LOCK_BONUS < 1.5:
+		push_error("Smoke feel: clear-lane / soft-lock bonuses should stay strong")
+		get_tree().quit(1)
+		return
+	# Utility: open crease/belt still prefers SHOOT; contested pass is down-ranked.
+	var util_open := UtilityEvaluator.carrier_context(
+		feel_passer, 7.5, false, 0.85, feel_clear, true, false, false, false, false,
+		true, true, false, false, 0.0, 0.0
+	)
+	util_open["pass_openness"] = 0.9
+	var util_pick_open := UtilityEvaluator.pick_carrier_action(util_open)
+	if not util_pick_open.get("ok", false) or int(util_pick_open.get("kind", -1)) != UtilityEvaluator.Candidate.SHOOT:
+		push_error("Smoke feel: open crease/belt must still prefer SHOOT")
+		get_tree().quit(1)
+		return
+	var util_pass := UtilityEvaluator.carrier_context(
+		feel_passer, 14.0, true, 0.2, feel_clear, true, true, false, true, false,
+		false, false, false, true, 0.0, 0.0
+	)
+	util_pass["pass_openness"] = 0.85
+	var util_pass_scores := UtilityEvaluator.score_carrier_candidates(util_pass)
+	var util_contested := util_pass.duplicate()
+	util_contested["pass_openness"] = 0.2
+	var util_contested_scores := UtilityEvaluator.score_carrier_candidates(util_contested)
+	if float(util_pass_scores.get(UtilityEvaluator.Candidate.PASS, -99.0)) <= float(
+		util_contested_scores.get(UtilityEvaluator.Candidate.PASS, 99.0)
+	):
+		push_error("Smoke feel: Utility PASS must rank clear lanes above contested dumps")
+		get_tree().quit(1)
+		return
+	# Soft-lock guards: tighter stall / free-ball recover windows.
+	if (
+		MatchController.LOOP_FREE_BALL_S > 3.2
+		or MatchController.LOOP_STALL_NO_PROGRESS_S > 5.6
+		or MatchController.LOOP_STALL_MIN_POSSESSION_S > 4.0
+	):
+		push_error("Smoke feel: soft-lock stall windows should stay snappy")
+		get_tree().quit(1)
+		return
+	if Player.AI_POSSESSION_FORCE_S > 3.1 or Player.AI_SHOOT_RANGE < 10.8:
+		push_error("Smoke feel: AI should take open looks sooner / farther")
+		get_tree().quit(1)
+		return
+	if Player.SEPARATION_EXTRA_M < 0.32 or Player.SEPARATION_PUSH < 20.0:
+		push_error("Smoke feel: soft capsule separation should stay stronger")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke playtest feel OK assist_x=",
+		snapped(feel_assist.x, 0.01),
+		" clear_open=",
+		snapped(clear_open, 0.01),
+		" contested_open=",
+		snapped(contested_open, 0.01),
+		" stall=",
+		MatchController.LOOP_STALL_NO_PROGRESS_S,
+		" force_s=",
+		Player.AI_POSSESSION_FORCE_S
 	)
 
 	# --- MatchSimulation + typed event log (Arch §3 / §10, SRS SIM-006) ---

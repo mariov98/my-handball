@@ -59,12 +59,12 @@ static func build_charged_shot(
 		aim = aim.normalized()
 		impulse *= lerpf(0.88, 1.0, acc)
 	# Re-pull mildly after scatter so charged / crosshair shots stay skillful-but-fair.
-	if not lob and charge >= 0.35:
+	if not lob and charge >= 0.28:
 		aim = ShotCraft.goal_mouth_assist(
 			from,
 			aim,
 			player.team_id,
-			charge * 0.55,
+			charge * 0.65,
 			shoot_goal_aim_active
 		)
 	var up := ShotCraft.release_up_bias(lob, shoot_goal_aim_active, jump_q)
@@ -147,7 +147,7 @@ static func bias_seed_mouth_height(goal_aim: Vector3, lob: bool) -> Vector3:
 	var out := goal_aim
 	if not lob:
 		out.y = clampf(
-			lerpf(out.y, ShotCraft.MOUTH_Y_CENTER, 0.55),
+			lerpf(out.y, ShotCraft.MOUTH_Y_CENTER, 0.68),
 			0.18,
 			ShotCraft.MOUTH_Y_MAX
 		)

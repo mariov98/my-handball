@@ -12,13 +12,13 @@ const LOB_IMPULSE_MIN := 7.5
 const LOB_IMPULSE_MAX := 11.5
 const BOUNCE_IMPULSE_MIN := 9.0
 const BOUNCE_IMPULSE_MAX := 14.0
-## Cosine of half-cone — ~70° each side so teammate soft-lock is easy (handball = many passes).
-const CONE_DOT_MIN := 0.18
+## Cosine of half-cone — ~83° each side so teammate soft-lock is easy (handball = many passes).
+const CONE_DOT_MIN := 0.12
 const MIN_DIST_M := 1.6
 const MAX_DIST_M := 18.0
 ## Lead: fraction of estimated flight time × receiver planar speed.
-const LEAD_TIME_SCALE := 0.78
-const MAX_LEAD_M := 2.35
+const LEAD_TIME_SCALE := 0.88
+const MAX_LEAD_M := 2.65
 const LOFT_MIN := 0.08
 const LOFT_MAX := 0.20
 const LOB_LOFT_MIN := 0.30
@@ -28,21 +28,23 @@ const BOUNCE_FLOOR_FRAC := 0.52
 const BOUNCE_HOP_LOFT := 0.30
 const BOUNCE_HOP_SPEED_SCALE := 0.94
 ## Soft-lock: blend toward cone target so aim still matters but lanes feel clear.
-const ASSIST_BLEND := 0.62
+const ASSIST_BLEND := 0.72
 ## Soft in-flight steer toward intended receiver (keeps feel catchable, not magnetized).
-const FLIGHT_STEER := 0.92
-const FLIGHT_STEER_DIST := 5.2
-const LOB_FLIGHT_STEER_DIST := 6.4
+const FLIGHT_STEER := 1.05
+const FLIGHT_STEER_DIST := 5.6
+const LOB_FLIGHT_STEER_DIST := 6.8
 ## Sticky catch planar radius while a pass is incoming (chest-anchored).
-const CATCH_STICKY_RADIUS := 1.85
+const CATCH_STICKY_RADIUS := 2.05
 const CATCH_APPROACH_DOT := -0.22
 ## Lob sticky catch allows a taller vertical window + slightly wider planar grab.
 const LOB_CATCH_Y := 2.55
 const LOB_CATCH_STICKY_SCALE := 1.28
 const BOUNCE_CATCH_Y := 1.7
 ## Soft-lock stickiness: prefer recent target when still roughly in aim.
-const SOFT_LOCK_BONUS := 1.35
-const LANE_OPEN_BONUS := 0.85
+const SOFT_LOCK_BONUS := 1.65
+const LANE_OPEN_BONUS := 1.15
+## Extra score when a clear mid-lane exists (R4.6a — avoid contested dumps).
+const CLEAR_LANE_SCORE := 1.25
 
 
 static func pass_type_name(pass_type: int) -> String:
@@ -129,10 +131,13 @@ static func score_in_cone(
 		return -INF
 	var toward_goal := dir.z * (1.0 if passer_team_id == 0 else -1.0)
 	# Prefer open forward lanes; mild distance preference for readable circulation.
-	var score := forward * 2.8 + toward_goal * 1.35 + d * 0.05
+	var score := forward * 3.0 + toward_goal * 1.55 + d * 0.05
 	# Mid-range lanes (4–10 m) are the bread-and-butter handball pass.
 	if d >= 3.5 and d <= 11.0:
 		score += LANE_OPEN_BONUS
+	# Slightly ahead + mid-range reads as an obvious clear lane for soft-lock.
+	if toward_goal > 0.4 and d >= 3.0 and d <= 12.0:
+		score += CLEAR_LANE_SCORE
 	if soft_lock != null and mate == soft_lock:
 		score += SOFT_LOCK_BONUS
 	return score

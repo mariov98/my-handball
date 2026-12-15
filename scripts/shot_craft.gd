@@ -17,8 +17,8 @@ const JUMP_BONUS_IMPULSE := 1.18
 const JUMP_EARLY_SCALE := 0.88
 const JUMP_LATE_SCALE := 0.92
 ## Tight miss bias — early/late still punish, but less sideways / over-bar.
-const JUMP_SCATTER_BAD := 0.055
-const JUMP_SCATTER_GOOD := 0.012
+const JUMP_SCATTER_BAD := 0.042
+const JUMP_SCATTER_GOOD := 0.009
 ## Approximate jump apex from JUMP_VELOCITY / gravity (Player.JUMP_VELOCITY≈6.6, g=18).
 const JUMP_APEX_Y := 1.21
 ## Local court meters (avoid Court class_name cycle).
@@ -26,12 +26,12 @@ const _HALF_LENGTH := 20.0
 const _GOAL_WIDTH := 3.0
 const _GOAL_HEIGHT := 2.0
 ## Goal-mouth assist: charged shots pull toward the mouth (skillful, not magnetized).
-const MOUTH_ASSIST_MIN := 0.28
-const MOUTH_ASSIST_MAX := 0.62
-const MOUTH_ASSIST_CROSSHAIR := 0.72
+const MOUTH_ASSIST_MIN := 0.34
+const MOUTH_ASSIST_MAX := 0.70
+const MOUTH_ASSIST_CROSSHAIR := 0.80
 ## Extra vertical clamp: keep flat shots from sailing over the bar after loft.
-const MOUTH_Y_CENTER := 1.05
-const MOUTH_Y_MAX := 1.72
+const MOUTH_Y_CENTER := 1.0
+const MOUTH_Y_MAX := 1.62
 
 ## Phase F jump-shot state machine (approach plant → jump → release window).
 enum JumpPhase { NONE = 0, APPROACH = 1, PLANTED = 2, AIRBORNE = 3, WINDOW = 4 }
@@ -161,7 +161,8 @@ static func goal_mouth_assist(
 	else:
 		base = base.normalized()
 	# Prefer the shooter's intended lateral side when aim already leans that way.
-	var side_x := clampf(base.x * 2.4, -_GOAL_WIDTH * 0.38, _GOAL_WIDTH * 0.38)
+	# Tighter lateral clamp so charged / crosshair shots rarely sail wide of the posts.
+	var side_x := clampf(base.x * 2.2, -_GOAL_WIDTH * 0.32, _GOAL_WIDTH * 0.32)
 	var mouth := Vector3(side_x, MOUTH_Y_CENTER, goal_z)
 	var to_mouth := mouth - from
 	if to_mouth.length_squared() < 0.01:
@@ -175,8 +176,8 @@ static func goal_mouth_assist(
 		return to_mouth
 	assisted = assisted.normalized()
 	# Keep flat shots under the bar after assist (lob callers skip via higher aim.y).
-	if assisted.y > 0.42 and not crosshair_active:
-		assisted.y = lerpf(assisted.y, 0.28, 0.55)
+	if assisted.y > 0.38 and not crosshair_active:
+		assisted.y = lerpf(assisted.y, 0.24, 0.62)
 		assisted = assisted.normalized()
 	return assisted
 
