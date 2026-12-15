@@ -8214,6 +8214,143 @@ func _ready() -> void:
 		"Smoke DelayedActionQueue OK empty_default=true drain=true interrupt=true pass_cancel=true"
 	)
 
+	# --- SubstitutionOrchestration (Arch / R4.10 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/substitution_orchestration.gd"):
+		push_error("Smoke sub peel: missing scripts/gameplay/substitution_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if match_node.subs == null or not (match_node.subs is SubstitutionOrchestration):
+		push_error("Smoke sub peel: MatchController must own SubstitutionOrchestration")
+		get_tree().quit(1)
+		return
+	# Bench select index forwards MC ↔ helper.
+	match_node._bench_select_i = 1
+	if match_node.subs.bench_select_i != 1:
+		push_error("Smoke sub peel: _bench_select_i must forward SubstitutionOrchestration")
+		get_tree().quit(1)
+		return
+	match_node.subs.bench_select_i = 0
+	if match_node._bench_select_i != 0:
+		push_error("Smoke sub peel: SubstitutionOrchestration.bench_select_i must forward MC")
+		get_tree().quit(1)
+		return
+	# Dead-ball eligibility + LIVE block still via thin MC delegates.
+	match_node.match_state = MatchController.MatchState.RULE_RESTART
+	if not match_node._can_substitute_now() or not match_node.subs.can_substitute_now(
+		MatchController.MatchState.RULE_RESTART
+	):
+		push_error("Smoke sub peel: RULE_RESTART must allow subs")
+		get_tree().quit(1)
+		return
+	match_node.match_state = MatchController.MatchState.LIVE
+	if match_node._can_substitute_now() or match_node.subs.can_substitute_now(
+		MatchController.MatchState.LIVE
+	):
+		push_error("Smoke sub peel: LIVE must block subs")
+		get_tree().quit(1)
+		return
+	# OF cycle + swap apply still works through helper ownership.
+	# Rebuild a clean OF↔OF pair — earlier Phase G / closure peels may have emptied OF bench.
+	match_node.match_state = MatchController.MatchState.GOAL_PAUSE
+	match_node._set_players_frozen(true)
+	var sub_out: Player = null
+	var sub_spare: Player = null
+	for p in match_node._home_players:
+		if p == null or p.is_goalkeeper or p.excluded:
+			continue
+		if sub_out == null and not p.on_bench:
+			sub_out = p
+		elif sub_spare == null and p != sub_out:
+			sub_spare = p
+		if sub_out != null and sub_spare != null:
+			break
+	if sub_out == null or sub_spare == null:
+		push_error("Smoke sub peel: need two Home outfielders for OF setup")
+		get_tree().quit(1)
+		return
+	# Park spare as OF bench candidate (slot 0); keep sub_out on court controlled.
+	sub_spare.on_bench = true
+	sub_spare.bench_slot = 0
+	sub_spare.is_goalkeeper = false
+	sub_spare.ai_enabled = false
+	sub_spare.excluded = false
+	sub_spare.has_ball = false
+	sub_out.on_bench = false
+	sub_out.is_goalkeeper = false
+	sub_out.excluded = false
+	sub_out.has_ball = false
+	match_node._set_controlled(sub_out)
+	match_node._park_bench_players()
+	var sub_role := sub_out.player_index
+	var sub_bench := match_node._bench_candidates_for_sub(0, false)
+	if sub_bench.is_empty():
+		push_error("Smoke sub peel: need Home OF bench after setup")
+		get_tree().quit(1)
+		return
+	# Second OF on bench when available so cycle can advance.
+	var sub_cycle_ok := false
+	var second_bench: Player = null
+	for p in match_node._home_players:
+		if p == null or p == sub_out or p == sub_spare or p.is_goalkeeper or p.excluded:
+			continue
+		if not p.on_bench:
+			second_bench = p
+			break
+	if second_bench != null:
+		second_bench.on_bench = true
+		second_bench.bench_slot = 1
+		second_bench.is_goalkeeper = false
+		second_bench.ai_enabled = false
+		match_node._park_bench_players()
+		sub_bench = match_node._bench_candidates_for_sub(0, false)
+	sub_bench[0].stamina = 98.0
+	if sub_bench.size() > 1:
+		sub_bench[1].stamina = 35.0
+	match_node._bench_select_i = 0
+	if sub_bench.size() >= 2:
+		match_node._cycle_bench_select()
+		if match_node._bench_select_i != 1:
+			push_error("Smoke sub peel: cycle_bench_select must advance select index")
+			get_tree().quit(1)
+			return
+		match_node._bench_select_i = 0
+		sub_cycle_ok = true
+	var sub_in: Player = match_node._selected_bench_player()
+	if sub_in == null or sub_in.is_goalkeeper:
+		push_error("Smoke sub peel: selected bench must be OF")
+		get_tree().quit(1)
+		return
+	match_node._try_substitution()
+	if match_node.controlled_player != sub_in:
+		push_error("Smoke sub peel: try_substitution must control incoming")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player.player_index != sub_role:
+		push_error("Smoke sub peel: incoming must inherit court role index")
+		get_tree().quit(1)
+		return
+	if not sub_out.on_bench or sub_in.on_bench:
+		push_error("Smoke sub peel: swap must flip on_bench flags")
+		get_tree().quit(1)
+		return
+	# Park keeps voluntary bench off court.
+	match_node._park_bench_players()
+	var sub_park_ok := true
+	for p in match_node._all_players():
+		if not p.on_bench or p.excluded:
+			continue
+		if absf(p.global_position.x) <= Court.HALF_WIDTH + 0.4:
+			sub_park_ok = false
+	if not sub_park_ok:
+		push_error("Smoke sub peel: park_bench_players must keep bench off court")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke SubstitutionOrchestration OK dead_ball=true live_block=true cycle=",
+		sub_cycle_ok,
+		" swap=true park=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
