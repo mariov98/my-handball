@@ -18,6 +18,7 @@ class_name MatchController
 ## Shot / pass: ShotPassOrchestration sequences try_shoot / try_pass (Arch §7 peel).
 ## Delayed: DelayedActionQueue owns Delayed outcomes (Arch §7 peel; HUD-only by default).
 ## Subs: SubstitutionOrchestration owns dead-ball OF/GK bench cycle + swap (Arch / R4.10 peel).
+## Fake / dribble: FakeDribbleOrchestration sequences try_fake / dribble start-stop (Arch §7 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -123,6 +124,8 @@ var shot_pass: ShotPassOrchestration
 var delayed_actions: DelayedActionQueue
 ## Dead-ball OF/GK substitution ownership (Arch / R4.10 peel).
 var subs: SubstitutionOrchestration
+## Fake + dribble craft sequencing (Arch §7 / R2.5 / R4.9 peel).
+var fake_dribble: FakeDribbleOrchestration
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -312,6 +315,7 @@ func _init() -> void:
 	shot_pass = ShotPassOrchestration.new()
 	delayed_actions = DelayedActionQueue.new()
 	subs = SubstitutionOrchestration.new()
+	fake_dribble = FakeDribbleOrchestration.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -352,6 +356,8 @@ func _ready() -> void:
 		delayed_actions = DelayedActionQueue.new()
 	if subs == null:
 		subs = SubstitutionOrchestration.new()
+	if fake_dribble == null:
+		fake_dribble = FakeDribbleOrchestration.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -373,6 +379,7 @@ func _ready() -> void:
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
 	shot_pass.bind(self)
 	subs.bind(self)
+	fake_dribble.bind(self)
 	restart.bind(self)
 	_wire_goals()
 	_wire_rules()
@@ -795,111 +802,36 @@ func _physics_process(delta: float) -> void:
 		_on_period_expired()
 
 
-## Wave 3: trigger a fake; cancels shoot charge so release cannot fire.
+## Wave 3: trigger a fake — ownership on FakeDribbleOrchestration.
 func _try_fake(kind: int) -> void:
-	var p := controlled_player
-	if p == null or not p.has_ball or p.is_goalkeeper:
-		return
-	if ball == null or ball.carrier != p:
-		return
-	_end_controlled_dribble()
-	if _charging:
-		_cancel_charge()
-	charge.suppress_until_shoot_up()
-	var aim := _aim_direction_for(p)
-	if kind == FakeMotion.Kind.PASS:
-		var target := _best_pass_target(p, aim)
-		if target:
-			aim = target.global_position - p.global_position
-	elif kind == FakeMotion.Kind.JAB:
-		var wish := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
-		if wish.length_squared() > 0.04:
-			aim = p.camera_relative_wish(wish)
-	p.try_fake(kind, aim)
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule("Fake · %s" % FakeMotion.kind_name(kind), "fake")
-
-
-func _aim_direction_for(p: Player) -> Vector3:
-	if p == null:
-		return Vector3.FORWARD
-	# Reuse shot/pass aim so fakes match face vs mouse mode.
-	if p == controlled_player:
-		var aim := _compute_aim(false)
-		if aim.length_squared() > 0.01:
-			return aim
-	return p.face_direction()
+	if fake_dribble == null:
+		fake_dribble = FakeDribbleOrchestration.new()
+		fake_dribble.bind(self)
+	fake_dribble.try_fake(kind)
 
 
 ## Hold `dribble` (V / R3) while possessing to bounce; release gathers (new steps + 3 s).
-## Wave 4: soft auto-start near 3 s / last step when legal (HUD still readable).
-## Arch §7: dribble intent gated through ActionPipeline before rules.try_begin_dribble.
+## Wave 4 soft auto-assist + Arch §7 ActionPipeline gate live on FakeDribbleOrchestration.
 func _update_dribble_input() -> void:
-	if match_state != MatchState.LIVE:
-		_end_controlled_dribble()
-		return
-	_try_soft_auto_dribble()
-	var p := controlled_player
-	if p == null or ball == null:
-		_end_controlled_dribble()
-		return
-	var want := input_manager.dribble_held() if input_manager else Input.is_action_pressed("dribble")
-	if want:
-		# Gate start attempts (possession / GK / fake / charge → reject or noop).
-		# Edge-trigger feedback when holding without possession so banners don't spam.
-		if not p.dribbling:
-			var edge := (
-				input_manager.dribble_just_pressed()
-				if input_manager
-				else Input.is_action_just_pressed("dribble")
-			)
-			var may_start := p.has_ball and not p.is_goalkeeper and ball.carrier == p
-			if may_start or edge:
-				var drib_gate := _gate_action(ActionRequest.Kind.DRIBBLE, p)
-				if drib_gate == null or not drib_gate.should_execute():
-					return
-				if rules.try_begin_dribble(p):
-					p.dribbling = true
-					if p.has_method("clear_pivot_foot"):
-						p.clear_pivot_foot()
-				# Double-dribble violation is handled by rules → restart.
-		elif rules.last_dribble_was_assist:
-			# Player takes over the soft-assist stream; release will gather.
-			rules.last_dribble_was_assist = false
-	elif p.dribbling:
-		if rules.last_dribble_was_assist:
-			# Soft assist keeps bouncing until pass/shot or player takeover.
-			pass
-		else:
-			_end_controlled_dribble()
+	if fake_dribble == null:
+		fake_dribble = FakeDribbleOrchestration.new()
+		fake_dribble.bind(self)
+	fake_dribble.update_dribble_input()
 
 
 ## Soft assist for any live carrier (human or AI) near hold/step limits.
 func _try_soft_auto_dribble() -> void:
-	if not auto_dribble_assist or ball == null:
-		return
-	var carrier: Player = ball.carrier
-	if carrier == null or carrier.is_goalkeeper or carrier.dribbling:
-		return
-	if _charging and carrier == controlled_player:
-		return
-	if carrier.has_method("is_faking") and carrier.is_faking():
-		return
-	if rules.try_auto_dribble_assist(carrier):
-		carrier.dribbling = true
-		if carrier.has_method("clear_pivot_foot"):
-			carrier.clear_pivot_foot()
-		_update_rules_hud()
+	if fake_dribble == null:
+		fake_dribble = FakeDribbleOrchestration.new()
+		fake_dribble.bind(self)
+	fake_dribble.try_soft_auto_dribble()
 
 
 func _end_controlled_dribble() -> void:
-	var p := controlled_player
-	if p == null or not p.dribbling:
-		return
-	p.dribbling = false
-	rules.end_dribble(p)
-	_sync_carrier_pivot(p)
-	_update_rules_hud()
+	if fake_dribble == null:
+		fake_dribble = FakeDribbleOrchestration.new()
+		fake_dribble.bind(self)
+	fake_dribble.end_controlled_dribble()
 
 
 func _update_shot_charge(delta: float) -> void:

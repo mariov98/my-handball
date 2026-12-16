@@ -8351,6 +8351,98 @@ func _ready() -> void:
 		" swap=true park=true"
 	)
 
+	# --- FakeDribbleOrchestration (Arch §7 / R2.5 / R4.9 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/fake_dribble_orchestration.gd"):
+		push_error("Smoke fake/dribble peel: missing scripts/gameplay/fake_dribble_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if match_node.fake_dribble == null or not (match_node.fake_dribble is FakeDribbleOrchestration):
+		push_error("Smoke fake/dribble peel: MatchController must own FakeDribbleOrchestration")
+		get_tree().quit(1)
+		return
+	# Ownership + thin MC delegates still drive Wave 3 charge-cancel fake.
+	_smoke_prepare_live(match_node, ball)
+	var fd_player: Player = match_node.controlled_player
+	if fd_player == null or fd_player.is_goalkeeper:
+		for p in match_node._home_players:
+			if p != null and not p.is_goalkeeper and not p.on_bench and not p.excluded:
+				fd_player = p
+				break
+	if fd_player == null:
+		push_error("Smoke fake/dribble peel: need Home outfielder")
+		get_tree().quit(1)
+		return
+	match_node._set_controlled(fd_player)
+	fd_player.match_frozen = false
+	fd_player.has_ball = true
+	fd_player.dribbling = false
+	fd_player.clear_fake_motion()
+	fd_player._fake_cd = 0.0
+	ball.carrier = fd_player
+	match_node._charging = true
+	match_node._charge_held_s = 0.55
+	fd_player.set_shot_charge_motion(0.55, false, Vector3(0, 0.1, 1))
+	match_node._try_fake(FakeMotion.Kind.SHOT)
+	if match_node._charging:
+		push_error("Smoke fake/dribble peel: _try_fake must cancel charge via FakeDribbleOrchestration")
+		get_tree().quit(1)
+		return
+	if ball.carrier != fd_player or not fd_player.has_ball:
+		push_error("Smoke fake/dribble peel: fake must keep possession")
+		get_tree().quit(1)
+		return
+	if not fd_player.is_faking() and fd_player.fake_kind != FakeMotion.Kind.SHOT:
+		push_error("Smoke fake/dribble peel: try_fake must start SHOT fake")
+		get_tree().quit(1)
+		return
+	var fake_ok := true
+	# Dribble: ActionPipeline gate + rules begin + thin MC end → helper re-catch.
+	fd_player.clear_fake_motion()
+	fd_player._fake_cd = 0.0
+	fd_player.dribbling = false
+	fd_player.has_ball = true
+	ball.carrier = fd_player
+	# Clear prior Phase B double-dribble / restart lockout without on_pickup side effects.
+	match_node.rules._lockout = false
+	match_node.rules.enabled = true
+	match_node.rules._dribble_caught = false
+	match_node.rules._is_dribbling = false
+	var drib_gate := match_node._gate_action(ActionRequest.Kind.DRIBBLE, fd_player)
+	if drib_gate == null or not drib_gate.should_execute():
+		push_error("Smoke fake/dribble peel: DRIBBLE ActionPipeline gate should accept")
+		get_tree().quit(1)
+		return
+	if not match_node.rules.try_begin_dribble(fd_player):
+		push_error("Smoke fake/dribble peel: try_begin_dribble failed after clear")
+		get_tree().quit(1)
+		return
+	fd_player.dribbling = true
+	# end_controlled_dribble via thin MC delegate → FakeDribbleOrchestration.
+	match_node._end_controlled_dribble()
+	if fd_player.dribbling:
+		push_error("Smoke fake/dribble peel: _end_controlled_dribble must clear dribbling")
+		get_tree().quit(1)
+		return
+	if not match_node.rules.has_caught_dribble():
+		push_error("Smoke fake/dribble peel: end_dribble must arm re-catch / double-dribble")
+		get_tree().quit(1)
+		return
+	var end_ok := not fd_player.dribbling and match_node.rules.has_caught_dribble()
+	# Soft auto-dribble still reachable on helper + MC thin delegate.
+	var soft_ok := (
+		match_node.fake_dribble != null
+		and match_node.has_method("_try_soft_auto_dribble")
+		and match_node.has_method("_update_dribble_input")
+	)
+	print(
+		"Smoke FakeDribbleOrchestration OK fake=",
+		fake_ok,
+		" gate=true end=",
+		end_ok,
+		" soft_fwd=",
+		soft_ok
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
