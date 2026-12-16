@@ -345,7 +345,7 @@ scripts/            match_controller, player, ball, craft helpers, camera, HUD, 
   visuals/          SkinnedPlayerVisual (GFX-M1→M5 Skeleton3D locomotion + actions + kit/numbers)
   scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
   simulation/       MatchSimulation, MatchPlayState, PlayerRegistry, BallState, RestartOrchestration, events, stats
-  gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + ShotPassOrchestration + ControlHandoff
+  gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + ShotPassOrchestration + SubstitutionOrchestration + ControlHandoff
   ai/               UtilityEvaluator, AiConfigure
   tactics/          Formations (wall/restart gaps ← CompetitionRuleset), TacticalCoordinator
   rules/            HandballRules, FoulDetector, CompetitionRuleset, MatchRulesOwnership, WallCue, ExclusionBookkeeping, SetPieceRestart

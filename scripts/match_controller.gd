@@ -17,6 +17,7 @@ class_name MatchController
 ## Charge / shoot-cam: ChargeOrchestration + ShootCamPresentation (Arch §7 peel).
 ## Shot / pass: ShotPassOrchestration sequences try_shoot / try_pass (Arch §7 peel).
 ## Delayed: DelayedActionQueue owns Delayed outcomes (Arch §7 peel; HUD-only by default).
+## Subs: SubstitutionOrchestration owns dead-ball OF/GK bench cycle + swap (Arch / R4.10 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -120,6 +121,8 @@ var shoot_cam: ShootCamPresentation
 var shot_pass: ShotPassOrchestration
 ## Delayed ActionRequest queue — tick drain + interrupt (Arch §7 peel; empty in normal play).
 var delayed_actions: DelayedActionQueue
+## Dead-ball OF/GK substitution ownership (Arch / R4.10 peel).
+var subs: SubstitutionOrchestration
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -192,8 +195,17 @@ var home_attack_shape: int = 0
 var home_defense_shape: int = 0
 var away_attack_shape: int = 0
 var away_defense_shape: int = 0
-## Phase G: selected bench index into the team's bench list (for sub UI).
-var _bench_select_i: int = 0
+## Phase G: selected bench index — forwarded to SubstitutionOrchestration (smoke keeps name).
+var _bench_select_i: int:
+	get:
+		return subs.bench_select_i if subs else 0
+	set(value):
+		if subs:
+			subs.bench_select_i = value
+		elif value != 0:
+			# Late init path — create helper so smoke can assign before _ready.
+			subs = SubstitutionOrchestration.new()
+			subs.bench_select_i = value
 ## Set when rules emit step_taken so the HUD can pulse once.
 var _steps_hud_pulse: bool = false
 ## Phase 3 charge-to-shoot — forwarded to ChargeOrchestration (smoke keeps names).
@@ -299,6 +311,7 @@ func _init() -> void:
 	shoot_cam = ShootCamPresentation.new()
 	shot_pass = ShotPassOrchestration.new()
 	delayed_actions = DelayedActionQueue.new()
+	subs = SubstitutionOrchestration.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -337,6 +350,8 @@ func _ready() -> void:
 		shot_pass = ShotPassOrchestration.new()
 	if delayed_actions == null:
 		delayed_actions = DelayedActionQueue.new()
+	if subs == null:
+		subs = SubstitutionOrchestration.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -357,6 +372,7 @@ func _ready() -> void:
 	shoot_cam.bind(self, camera_rig, hud)
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
 	shot_pass.bind(self)
+	subs.bind(self)
 	restart.bind(self)
 	_wire_goals()
 	_wire_rules()
@@ -1075,147 +1091,93 @@ func _bench_players(team_id: int) -> Array[Player]:
 ## Bench candidates matching the controlled player's GK/outfield role (R4.10).
 ## Sorted freshest-first so stamina influences sub value (R4.10 / R4.11).
 func _bench_candidates_for_sub(team_id: int, want_gk: bool) -> Array[Player]:
-	if registry == null:
-		return []
-	return registry.bench_candidates_for_sub(team_id, want_gk)
+	_ensure_subs()
+	return subs.bench_candidates_for_sub(team_id, want_gk)
 
 
 func _can_substitute_now() -> bool:
-	# Dead ball / whistle windows only (Phase G first slice).
-	return match_state in [
-		MatchState.PRE_KICKOFF,
-		MatchState.GOAL_PAUSE,
-		MatchState.PERIOD_BREAK,
-		MatchState.RULE_RESTART,
-	]
+	_ensure_subs()
+	return subs.can_substitute_now(match_state as int)
 
 
 func _cycle_bench_select() -> void:
-	var want_gk := controlled_player != null and controlled_player.is_goalkeeper
-	var bench := _bench_candidates_for_sub(controlled_team_id, want_gk)
-	if bench.is_empty():
-		_bench_select_i = 0
-		_update_sub_hud()
-		return
-	_bench_select_i = (_bench_select_i + 1) % bench.size()
+	_ensure_subs()
+	var pick := subs.cycle_bench_select()
 	_update_sub_hud()
+	if pick == null:
+		return
 	if hud and hud.has_method("flash_rule"):
-		var pick := bench[_bench_select_i]
 		var stam := int(round(pick.stamina_01() * 100.0))
 		var kind := "GK" if pick.is_goalkeeper else "OF"
 		hud.flash_rule("Bench → %s #%d · %d%%" % [kind, pick.player_index + 1, stam], "sub")
 
 
 func _selected_bench_player() -> Player:
-	var want_gk := controlled_player != null and controlled_player.is_goalkeeper
-	var bench := _bench_candidates_for_sub(controlled_team_id, want_gk)
-	if bench.is_empty():
-		return null
-	_bench_select_i = clampi(_bench_select_i, 0, bench.size() - 1)
-	return bench[_bench_select_i]
+	_ensure_subs()
+	return subs.selected_bench_player()
 
 
 ## Swap controlled on-court player with matching bench (OF↔OF or GK↔GK). Dead ball only.
 func _try_substitution() -> void:
-	if not _can_substitute_now():
-		if hud and hud.has_method("flash_rule"):
-			hud.flash_rule("Subs only on whistle", "sub")
-		return
+	_ensure_subs()
 	var outgoing := controlled_player
-	if outgoing == null or outgoing.on_bench or outgoing.excluded:
-		if hud and hud.has_method("flash_rule"):
-			hud.flash_rule("Select a player to sub out", "sub")
-		return
-	if outgoing.has_ball:
-		if hud and hud.has_method("flash_rule"):
-			hud.flash_rule("Can't sub the ball carrier", "sub")
-		return
-	var incoming := _selected_bench_player()
-	if incoming == null:
-		if hud and hud.has_method("flash_rule"):
-			hud.flash_rule(
-				"No reserve GK" if outgoing.is_goalkeeper else "No bench outfielder",
-				"sub"
-			)
-		return
-	if incoming.is_goalkeeper != outgoing.is_goalkeeper:
-		if hud and hud.has_method("flash_rule"):
-			hud.flash_rule("GK subs only with reserve GK", "sub")
-		return
-	_swap_players_for_sub(outgoing, incoming)
-	if simulation:
-		simulation.record_substitution(outgoing, incoming)
-	if hud and hud.has_method("flash_rule"):
-		var role_txt := (
-			"GK" if incoming.is_goalkeeper
-			else Formations.role_label(Formations.role_for(incoming))
-		)
-		hud.flash_rule(
-			"SUB %s ↔ #%d (%d%%)"
-			% [role_txt, incoming.player_index + 1, int(round(incoming.stamina_01() * 100.0))],
-			"sub"
-		)
-	print(
-		"SUB: %s off, %s on (role idx %d, gk=%s)"
-		% [outgoing.name, incoming.name, incoming.player_index, str(incoming.is_goalkeeper)]
-	)
+	var code := subs.try_substitution()
+	match code:
+		"live":
+			if hud and hud.has_method("flash_rule"):
+				hud.flash_rule("Subs only on whistle", "sub")
+		"no_outgoing":
+			if hud and hud.has_method("flash_rule"):
+				hud.flash_rule("Select a player to sub out", "sub")
+		"has_ball":
+			if hud and hud.has_method("flash_rule"):
+				hud.flash_rule("Can't sub the ball carrier", "sub")
+		"no_incoming":
+			if hud and hud.has_method("flash_rule"):
+				hud.flash_rule(
+					"No reserve GK" if outgoing != null and outgoing.is_goalkeeper else "No bench outfielder",
+					"sub"
+				)
+		"role_mismatch":
+			if hud and hud.has_method("flash_rule"):
+				hud.flash_rule("GK subs only with reserve GK", "sub")
+		"ok":
+			var incoming := controlled_player
+			if hud and hud.has_method("flash_rule") and incoming != null:
+				var role_txt := (
+					"GK" if incoming.is_goalkeeper
+					else Formations.role_label(Formations.role_for(incoming))
+				)
+				hud.flash_rule(
+					"SUB %s ↔ #%d (%d%%)"
+					% [role_txt, incoming.player_index + 1, int(round(incoming.stamina_01() * 100.0))],
+					"sub"
+				)
+			if outgoing != null and incoming != null:
+				print(
+					"SUB: %s off, %s on (role idx %d, gk=%s)"
+					% [outgoing.name, incoming.name, incoming.player_index, str(incoming.is_goalkeeper)]
+				)
+			_update_sub_hud()
+		_:
+			pass
 
 
 func _swap_players_for_sub(outgoing: Player, incoming: Player) -> void:
-	var out_idx := outgoing.player_index
-	var out_pos := outgoing.global_position
-	var out_start := outgoing.start_position
-	var out_yaw := outgoing.rotation.y
-	var out_start_yaw := outgoing.start_yaw
-	var out_was_gk := outgoing.is_goalkeeper
-	var in_slot := incoming.bench_slot
-	var in_idx := incoming.player_index
-	var in_was_gk := incoming.is_goalkeeper
-
-	# Outgoing → bench (keeps a high bench index for identity; role rides with index swap).
-	outgoing.on_bench = true
-	outgoing.player_index = in_idx
-	outgoing.bench_slot = in_slot
-	outgoing.is_goalkeeper = in_was_gk
-	outgoing.ai_enabled = false
-	outgoing.controlled = false
-	outgoing.velocity = Vector3.ZERO
-	outgoing.global_position = Court.bench_marker(outgoing.team_id, in_slot)
-	outgoing.rotation.y = Court.bench_yaw(outgoing.team_id)
-	outgoing.start_position = outgoing.global_position
-	outgoing.start_yaw = outgoing.rotation.y
-
-	# Incoming inherits the court role / slot / GK flag.
-	incoming.on_bench = false
-	incoming.player_index = out_idx
-	incoming.bench_slot = 0
-	incoming.is_goalkeeper = out_was_gk
-	incoming.global_position = out_pos
-	incoming.start_position = out_start
-	incoming.start_yaw = out_start_yaw
-	incoming.rotation.y = out_yaw
-	incoming.velocity = Vector3.ZERO
-	incoming.attack_shape = outgoing.attack_shape
-	incoming.defense_shape = outgoing.defense_shape
-	incoming.facing_defense_shape = outgoing.facing_defense_shape
-	_set_controlled(incoming)
-	_configure_ai()
-	_park_bench_players()
+	_ensure_subs()
+	subs.swap_players_for_sub(outgoing, incoming)
 	_update_sub_hud()
 
 
 func _park_bench_players() -> void:
-	for p in _all_players():
-		if not p.on_bench:
-			continue
-		if p.excluded:
-			continue
-		p.global_position = Court.bench_marker(p.team_id, maxi(0, p.bench_slot))
-		p.rotation.y = Court.bench_yaw(p.team_id)
-		p.velocity = Vector3.ZERO
-		p.ai_enabled = false
-		p.has_ball = false
-		p.dribbling = false
+	_ensure_subs()
+	subs.park_bench_players()
+
+
+func _ensure_subs() -> void:
+	if subs == null:
+		subs = SubstitutionOrchestration.new()
+		subs.bind(self)
 
 
 func _update_stamina_hud() -> void:
@@ -1230,19 +1192,9 @@ func _update_stamina_hud() -> void:
 func _update_sub_hud() -> void:
 	if hud == null or not hud.has_method("set_sub_status"):
 		return
-	var can_sub := _can_substitute_now()
-	var want_gk := controlled_player != null and controlled_player.is_goalkeeper
-	var bench := _bench_candidates_for_sub(controlled_team_id, want_gk)
-	var label := ""
-	if controlled_player != null and controlled_player.stamina_01() < 0.35 and can_sub:
-		label = "tired — sub?"
-	if not bench.is_empty():
-		var pick := _selected_bench_player()
-		if pick:
-			var stam := int(round(pick.stamina_01() * 100.0))
-			var kind := "GK" if pick.is_goalkeeper else "OF"
-			label = "%s #%d %d%%" % [kind, pick.player_index + 1, stam]
-	hud.set_sub_status(can_sub, label, bench.size())
+	_ensure_subs()
+	var status := subs.sub_hud_status()
+	hud.set_sub_status(bool(status.get("can_sub", false)), str(status.get("label", "")), int(status.get("bench_count", 0)))
 
 
 func _cancel_charge() -> void:
