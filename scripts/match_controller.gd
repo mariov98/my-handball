@@ -22,6 +22,7 @@ class_name MatchController
 ## Possession: BallPossessionOrchestration owns give/clear/desync carrier wiring (Arch §11 peel).
 ## Shapes: ShapeTacticsOrchestration owns attack/defense toggle + Away pick sync (Arch / R4.6–R4.7 peel).
 ## HUD: MatchHudPresentation owns flash/status/pip paint (Arch / UX-004 / R9.3 peel).
+## Arena: ArenaScoreboardPresentation owns hanging scoreboard sync (GFX-M4 / R9.3 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -137,6 +138,8 @@ var soft_lock_guards: SoftLockGuards
 var shape_tactics: ShapeTacticsOrchestration
 ## Match HUD flash / status / pip presentation (Arch / UX-004 / R9.3 peel).
 var match_hud: MatchHudPresentation
+## Hanging arena scoreboard sync (GFX-M4 / R9.3 peel) — separate from MatchHudPresentation strip.
+var arena_scoreboard: ArenaScoreboardPresentation
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -403,6 +406,7 @@ func _init() -> void:
 	soft_lock_guards = SoftLockGuards.new()
 	shape_tactics = ShapeTacticsOrchestration.new()
 	match_hud = MatchHudPresentation.new()
+	arena_scoreboard = ArenaScoreboardPresentation.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -453,6 +457,8 @@ func _ready() -> void:
 		shape_tactics = ShapeTacticsOrchestration.new()
 	if match_hud == null:
 		match_hud = MatchHudPresentation.new()
+	if arena_scoreboard == null:
+		arena_scoreboard = ArenaScoreboardPresentation.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -473,6 +479,7 @@ func _ready() -> void:
 	shoot_cam.bind(self, camera_rig, hud)
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
 	match_hud.bind(self, hud)
+	arena_scoreboard.bind(self, _find_court())
 	shot_pass.bind(self)
 	subs.bind(self)
 	fake_dribble.bind(self)
@@ -2022,6 +2029,11 @@ func _on_period_expired() -> void:
 	_clear_wall_cue()
 	_set_players_frozen(true)
 	print("Period %d ended. Score Home %d — Away %d" % [current_period, score_home, score_away])
+	# End-state hanging digits — ArenaScoreboardPresentation owns the paint.
+	if arena_scoreboard == null:
+		arena_scoreboard = ArenaScoreboardPresentation.new()
+		arena_scoreboard.bind(self, _find_court())
+	arena_scoreboard.paint_end_state()
 	_update_stats_hud(true)
 	var stats_line := ""
 	if simulation and simulation.statistics:
@@ -2195,12 +2207,12 @@ func _refresh_hud() -> void:
 	match_hud.refresh_hud()
 
 
-## GFX-M4: keep hanging arena scoreboard in sync with HUD score/clock.
+## GFX-M4: thin delegate — hanging scoreboard sync lives on ArenaScoreboardPresentation.
 func _sync_arena_scoreboard() -> void:
-	var court := _find_court()
-	if court == null or not court.has_method("set_arena_scoreboard"):
-		return
-	court.set_arena_scoreboard(score_home, score_away, clock_remaining, current_period, periods_total)
+	if arena_scoreboard == null:
+		arena_scoreboard = ArenaScoreboardPresentation.new()
+		arena_scoreboard.bind(self, _find_court())
+	arena_scoreboard.sync()
 
 
 func _find_court() -> Court:

@@ -163,7 +163,7 @@ static func clamp_to_court_xz(pos: Vector3, inset: float = 0.6) -> Vector3:
 	)
 
 
-## GFX-M4: live scoreboard Label3Ds (updated from MatchController).
+## GFX-M4: live scoreboard Label3Ds (synced via ArenaScoreboardPresentation).
 var _scoreboard_home: Label3D
 var _scoreboard_away: Label3D
 var _scoreboard_clock: Label3D
