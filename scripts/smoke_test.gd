@@ -8629,6 +8629,113 @@ func _ready() -> void:
 		kickoff_regive_ok
 	)
 
+	# --- ShapeTacticsOrchestration (Arch / R4.6–R4.7 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/tactics/shape_tactics_orchestration.gd"):
+		push_error("Smoke shape-tactics peel: missing scripts/tactics/shape_tactics_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if match_node.shape_tactics == null or not (match_node.shape_tactics is ShapeTacticsOrchestration):
+		push_error("Smoke shape-tactics peel: MatchController must own ShapeTacticsOrchestration")
+		get_tree().quit(1)
+		return
+	# Property forwards keep Phase E / smoke assigns on MatchController names.
+	match_node.home_attack_shape = Formations.AttackShape.WIDE
+	match_node.home_defense_shape = Formations.DefenseShape.FLAT
+	if (
+		match_node.shape_tactics.home_attack_shape != Formations.AttackShape.WIDE
+		or match_node.shape_tactics.home_defense_shape != Formations.DefenseShape.FLAT
+	):
+		push_error("Smoke shape-tactics peel: MC shape props must forward ShapeTacticsOrchestration")
+		get_tree().quit(1)
+		return
+	# Toggle via thin MC → ShapeTacticsOrchestration (Wide ↔ Crash).
+	match_node._toggle_home_attack_shape()
+	if match_node.home_attack_shape != Formations.AttackShape.CRASH:
+		push_error("Smoke shape-tactics peel: _toggle_home_attack_shape must select Crash via helper")
+		get_tree().quit(1)
+		return
+	match_node._toggle_home_attack_shape()
+	if match_node.home_attack_shape != Formations.AttackShape.WIDE:
+		push_error("Smoke shape-tactics peel: _toggle_home_attack_shape must return to Wide via helper")
+		get_tree().quit(1)
+		return
+	var atk_toggle_ok := true
+	# Defense cycle via thin MC → ShapeTacticsOrchestration.
+	match_node.home_defense_shape = Formations.DefenseShape.FLAT
+	match_node._toggle_home_defense_shape()
+	if match_node.home_defense_shape != Formations.DefenseShape.ONE_UP:
+		push_error("Smoke shape-tactics peel: defense toggle Flat→OneUp must use helper")
+		get_tree().quit(1)
+		return
+	var def_toggle_ok := true
+	# Sync paints player enums + TacticalCoordinator (Formations still own slots).
+	match_node.home_attack_shape = Formations.AttackShape.CRASH
+	match_node.home_defense_shape = Formations.DefenseShape.THREE_TWO_ONE
+	match_node.away_attack_shape = Formations.AttackShape.WIDE
+	match_node.away_defense_shape = Formations.DefenseShape.FLAT
+	match_node._sync_team_shapes()
+	var sync_home: Player = match_node._first_outfield(match_node._home_players)
+	var sync_away: Player = match_node._first_outfield(match_node._away_players)
+	if sync_home == null or sync_away == null:
+		push_error("Smoke shape-tactics peel: need Home/Away outfielders for sync")
+		get_tree().quit(1)
+		return
+	if (
+		sync_home.attack_shape != Formations.AttackShape.CRASH
+		or sync_home.defense_shape != Formations.DefenseShape.THREE_TWO_ONE
+		or sync_home.facing_defense_shape != Formations.DefenseShape.FLAT
+		or sync_away.attack_shape != Formations.AttackShape.WIDE
+		or sync_away.facing_defense_shape != Formations.DefenseShape.THREE_TWO_ONE
+	):
+		push_error("Smoke shape-tactics peel: _sync_team_shapes must paint players via helper")
+		get_tree().quit(1)
+		return
+	if (
+		match_node.tactics == null
+		or match_node.tactics.home_attack_shape != Formations.AttackShape.CRASH
+		or match_node.tactics.home_defense_shape != Formations.DefenseShape.THREE_TWO_ONE
+	):
+		push_error("Smoke shape-tactics peel: sync must update TacticalCoordinator via helper")
+		get_tree().quit(1)
+		return
+	var sync_ok := true
+	# Away AI pick still via thin MC → ShapeTacticsOrchestration (reuse TacticalCoordinator suggest).
+	# Same Phase E fixture: down 2 late → Crash + OneUp (not Man; Man needs down 3+ late).
+	match_node.score_home = 3
+	match_node.score_away = 1
+	match_node.current_period = match_node.periods_total
+	match_node.clock_remaining = match_node.period_length_seconds * 0.2
+	match_node.away_attack_shape = Formations.AttackShape.WIDE
+	match_node.away_defense_shape = Formations.DefenseShape.FLAT
+	match_node._update_away_shapes()
+	if match_node.away_attack_shape != Formations.AttackShape.CRASH:
+		push_error("Smoke shape-tactics peel: Away losing late must pick Crash via helper")
+		get_tree().quit(1)
+		return
+	if match_node.away_defense_shape != Formations.DefenseShape.ONE_UP:
+		push_error("Smoke shape-tactics peel: Away losing late must pick OneUp via helper")
+		get_tree().quit(1)
+		return
+	var away_pick_ok := true
+	# Reset scores + shapes so leftover checks stay stable.
+	match_node.score_home = 0
+	match_node.score_away = 0
+	match_node.home_attack_shape = Formations.AttackShape.WIDE
+	match_node.home_defense_shape = Formations.DefenseShape.FLAT
+	match_node.away_attack_shape = Formations.AttackShape.WIDE
+	match_node.away_defense_shape = Formations.DefenseShape.FLAT
+	match_node._sync_team_shapes()
+	print(
+		"Smoke ShapeTacticsOrchestration OK atk_toggle=",
+		atk_toggle_ok,
+		" def_toggle=",
+		def_toggle_ok,
+		" sync=",
+		sync_ok,
+		" away_pick=",
+		away_pick_ok
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

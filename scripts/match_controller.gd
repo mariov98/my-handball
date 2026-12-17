@@ -20,6 +20,7 @@ class_name MatchController
 ## Subs: SubstitutionOrchestration owns dead-ball OF/GK bench cycle + swap (Arch / R4.10 peel).
 ## Fake / dribble: FakeDribbleOrchestration sequences try_fake / dribble start-stop (Arch §7 peel).
 ## Possession: BallPossessionOrchestration owns give/clear/desync carrier wiring (Arch §11 peel).
+## Shapes: ShapeTacticsOrchestration owns attack/defense toggle + Away pick sync (Arch / R4.6–R4.7 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -131,6 +132,8 @@ var fake_dribble: FakeDribbleOrchestration
 var ball_possession: BallPossessionOrchestration
 ## Orphaned-ball / stall soft-lock guards (Arch / R4.1 / R9.3 peel).
 var soft_lock_guards: SoftLockGuards
+## Attack/defense shape toggle + Away AI pick sync (Arch / R4.6–R4.7 / R9.3 peel).
+var shape_tactics: ShapeTacticsOrchestration
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -197,12 +200,36 @@ var _pending_kickoff_team: int:
 	set(value):
 		if play_state:
 			play_state.pending_kickoff_team = value
-## Phase E: Home shape presets (player toggles). Away AI picks by score/time.
+## Phase E shapes — forwarded to ShapeTacticsOrchestration (smoke / callers keep names).
 ## Int defaults match Formations.AttackShape.WIDE / DefenseShape.FLAT.
-var home_attack_shape: int = 0
-var home_defense_shape: int = 0
-var away_attack_shape: int = 0
-var away_defense_shape: int = 0
+var home_attack_shape: int:
+	get:
+		return shape_tactics.home_attack_shape if shape_tactics else 0
+	set(value):
+		if shape_tactics == null:
+			shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.home_attack_shape = value
+var home_defense_shape: int:
+	get:
+		return shape_tactics.home_defense_shape if shape_tactics else 0
+	set(value):
+		if shape_tactics == null:
+			shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.home_defense_shape = value
+var away_attack_shape: int:
+	get:
+		return shape_tactics.away_attack_shape if shape_tactics else 0
+	set(value):
+		if shape_tactics == null:
+			shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.away_attack_shape = value
+var away_defense_shape: int:
+	get:
+		return shape_tactics.away_defense_shape if shape_tactics else 0
+	set(value):
+		if shape_tactics == null:
+			shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.away_defense_shape = value
 ## Phase G: selected bench index — forwarded to SubstitutionOrchestration (smoke keeps name).
 var _bench_select_i: int:
 	get:
@@ -353,6 +380,7 @@ func _init() -> void:
 	fake_dribble = FakeDribbleOrchestration.new()
 	ball_possession = BallPossessionOrchestration.new()
 	soft_lock_guards = SoftLockGuards.new()
+	shape_tactics = ShapeTacticsOrchestration.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -399,6 +427,8 @@ func _ready() -> void:
 		ball_possession = BallPossessionOrchestration.new()
 	if soft_lock_guards == null:
 		soft_lock_guards = SoftLockGuards.new()
+	if shape_tactics == null:
+		shape_tactics = ShapeTacticsOrchestration.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -423,6 +453,7 @@ func _ready() -> void:
 	fake_dribble.bind(self)
 	ball_possession.bind(self)
 	soft_lock_guards.bind(self)
+	shape_tactics.bind(self)
 	restart.bind(self)
 	_wire_goals()
 	_wire_rules()
@@ -956,80 +987,42 @@ func _refresh_controlled_hud() -> void:
 	_update_sub_hud()
 
 
+## Home attack/defense toggles — ownership on ShapeTacticsOrchestration.
 func _toggle_home_attack_shape() -> void:
-	home_attack_shape = (
-		Formations.AttackShape.CRASH
-		if home_attack_shape == Formations.AttackShape.WIDE
-		else Formations.AttackShape.WIDE
-	)
-	_sync_team_shapes()
-	_update_shapes_hud()
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule(
-			"Attack %s" % Formations.attack_shape_label(home_attack_shape as Formations.AttackShape),
-			"shape"
-		)
-	print("Home attack shape → %s" % Formations.attack_shape_label(home_attack_shape as Formations.AttackShape))
+	if shape_tactics == null:
+		shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.bind(self)
+	shape_tactics.toggle_home_attack_shape()
 
 
 func _toggle_home_defense_shape() -> void:
-	# Wave 6 R4.7: cycle 6-0 → 5-1 → 3-2-1 → Man → 6-0.
-	home_defense_shape = Formations.next_defense_shape(home_defense_shape)
-	_sync_team_shapes()
-	_update_shapes_hud()
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule(
-			"Defense %s" % Formations.defense_shape_label(home_defense_shape as Formations.DefenseShape),
-			"shape"
-		)
-	print("Home defense shape → %s" % Formations.defense_shape_label(home_defense_shape as Formations.DefenseShape))
+	if shape_tactics == null:
+		shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.bind(self)
+	shape_tactics.toggle_home_defense_shape()
 
 
-## Push team shape enums onto each player so Formations slot helpers can read them.
-## Intentions also live on TacticalCoordinator (Arch §8) — Formations still own slots.
+## Push team shapes onto players + TacticalCoordinator — ownership on ShapeTacticsOrchestration.
 func _sync_team_shapes() -> void:
-	if tactics == null:
-		tactics = TacticalCoordinator.new()
-	tactics.sync_from_match(
-		home_attack_shape, home_defense_shape, away_attack_shape, away_defense_shape
-	)
-	for p in _home_players:
-		p.attack_shape = home_attack_shape
-		p.defense_shape = home_defense_shape
-		p.facing_defense_shape = away_defense_shape
-		p.tactics = tactics
-	for p in _away_players:
-		p.attack_shape = away_attack_shape
-		p.defense_shape = away_defense_shape
-		p.facing_defense_shape = home_defense_shape
-		p.tactics = tactics
+	if shape_tactics == null:
+		shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.bind(self)
+	shape_tactics.sync_team_shapes()
 
 
-## Away AI: score/time shape picks via TacticalCoordinator (Wave 6 3-2-1 / Man lite).
-## Losing late / down 2+ still picks 5-1 (OneUp) so Phase E smoke stays stable.
+## Away AI score/time shape picks — ownership on ShapeTacticsOrchestration.
 func _update_away_shapes() -> void:
-	var score_diff := score_away - score_home
-	var time_frac := clock_remaining / maxf(period_length_seconds, 1.0)
-	var pick := TacticalCoordinator.suggest_away_shapes(
-		score_diff, time_frac, current_period, periods_total
-	)
-	var next_atk: int = int(pick.get("attack_shape", Formations.AttackShape.WIDE))
-	var next_def: int = int(pick.get("defense_shape", Formations.DefenseShape.FLAT))
-	if next_atk != away_attack_shape or next_def != away_defense_shape:
-		away_attack_shape = next_atk
-		away_defense_shape = next_def
-		_sync_team_shapes()
+	if shape_tactics == null:
+		shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.bind(self)
+	shape_tactics.update_away_shapes()
 
 
 func _update_shapes_hud() -> void:
-	if hud == null:
-		return
-	_refresh_controlled_hud()
-	if hud.has_method("set_shapes_status"):
-		hud.set_shapes_status(
-			Formations.attack_shape_label(home_attack_shape as Formations.AttackShape),
-			Formations.defense_shape_label(home_defense_shape as Formations.DefenseShape)
-		)
+	if shape_tactics == null:
+		shape_tactics = ShapeTacticsOrchestration.new()
+		shape_tactics.bind(self)
+	shape_tactics.update_shapes_hud()
 
 
 func _cycle_teammate() -> void:
