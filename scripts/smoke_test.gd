@@ -8527,6 +8527,108 @@ func _ready() -> void:
 		note_ok
 	)
 
+	# --- SoftLockGuards (Arch / R4.1 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/simulation/soft_lock_guards.gd"):
+		push_error("Smoke soft-lock peel: missing scripts/simulation/soft_lock_guards.gd")
+		get_tree().quit(1)
+		return
+	if match_node.soft_lock_guards == null or not (match_node.soft_lock_guards is SoftLockGuards):
+		push_error("Smoke soft-lock peel: MatchController must own SoftLockGuards")
+		get_tree().quit(1)
+		return
+	# Const forwards keep smoke / feel asserts on MatchController names.
+	if (
+		MatchController.LOOP_FREE_BALL_S != SoftLockGuards.LOOP_FREE_BALL_S
+		or MatchController.LOOP_STALL_NO_PROGRESS_S != SoftLockGuards.LOOP_STALL_NO_PROGRESS_S
+		or MatchController.LOOP_STALL_MIN_POSSESSION_S != SoftLockGuards.LOOP_STALL_MIN_POSSESSION_S
+	):
+		push_error("Smoke soft-lock peel: MC LOOP_* consts must forward SoftLockGuards")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	var sl_of: Player = match_node._first_outfield(match_node._home_players)
+	if sl_of == null:
+		push_error("Smoke soft-lock peel: need Home outfielder")
+		get_tree().quit(1)
+		return
+	# Orphan recover via thin MC → SoftLockGuards (reuses BallPossession give).
+	sl_of.has_ball = false
+	ball.carrier = null
+	ball.freeze = false
+	ball.global_position = Vector3(2.0, 1.0, 1.0)
+	ball.linear_velocity = Vector3.ZERO
+	sl_of.global_position = Vector3(2.4, 0.0, 1.2)
+	for p in match_node._all_players():
+		if p != sl_of:
+			p.global_position = Vector3(-9.0, 0.0, -9.0)
+			p.ai_enabled = false
+	match_node.match_state = MatchController.MatchState.LIVE
+	match_node._loop_free_ball_t = SoftLockGuards.LOOP_FREE_BALL_S
+	match_node._recover_orphaned_ball()
+	if ball.carrier != sl_of or not sl_of.has_ball:
+		push_error("Smoke soft-lock peel: _recover_orphaned_ball must give via SoftLockGuards")
+		get_tree().quit(1)
+		return
+	var orphan_ok := true
+	# Stall watchdog via thin MC tick → SoftLockGuards.
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	var sl_away: Player = match_node._first_outfield(match_node._away_players)
+	if sl_away == null:
+		push_error("Smoke soft-lock peel: need Away outfielder")
+		get_tree().quit(1)
+		return
+	match_node._give_ball_to(sl_away)
+	sl_away.ai_enabled = true
+	sl_away.controlled = false
+	sl_away.global_position = Vector3(0.0, 0.0, -4.0)
+	sl_away._ai_force_release = false
+	match_node._loop_attack_team = sl_away.team_id
+	match_node._loop_attack_t = SoftLockGuards.LOOP_STALL_MIN_POSSESSION_S
+	match_node._loop_no_progress_t = SoftLockGuards.LOOP_STALL_NO_PROGRESS_S
+	match_node._loop_best_progress = SoftLockGuards.attack_progress_of(sl_away)
+	match_node._tick_core_loop_guards(0.05)
+	if not sl_away._ai_force_release:
+		push_error("Smoke soft-lock peel: stall tick must arm AI force-release via SoftLockGuards")
+		get_tree().quit(1)
+		return
+	var stall_ok := true
+	# Reset clears forwarded loop timers.
+	match_node._reset_core_loop_guards()
+	if (
+		match_node._loop_free_ball_t != 0.0
+		or match_node._loop_attack_team != -1
+		or match_node._loop_attack_t != 0.0
+		or match_node._loop_no_progress_t != 0.0
+	):
+		push_error("Smoke soft-lock peel: _reset_core_loop_guards must clear SoftLockGuards state")
+		get_tree().quit(1)
+		return
+	var reset_ok := true
+	# Kickoff soft-lock re-give stays on RestartOrchestration (reuse, not rewrite).
+	match_node._give_ball_to(sl_away)
+	if not RestartOrchestration.needs_re_give(sl_of, ball):
+		push_error("Smoke soft-lock peel: RestartOrchestration.needs_re_give must flag taker mismatch")
+		get_tree().quit(1)
+		return
+	if RestartOrchestration.needs_re_give(sl_away, ball):
+		push_error("Smoke soft-lock peel: needs_re_give must be false when taker holds ball")
+		get_tree().quit(1)
+		return
+	var kickoff_regive_ok := true
+	match_node._clear_possession()
+	print(
+		"Smoke SoftLockGuards OK orphan=",
+		orphan_ok,
+		" stall=",
+		stall_ok,
+		" reset=",
+		reset_ok,
+		" kickoff_regive=",
+		kickoff_regive_ok
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

@@ -38,11 +38,11 @@ const BLOCK_TRACE_LEN := 9.5
 ## Soft-pass impulse band — forwarded to ShotPassOrchestration (smoke / callers keep names).
 const PASS_IMPULSE_MIN := ShotPassOrchestration.PASS_IMPULSE_MIN
 const PASS_IMPULSE_MAX := ShotPassOrchestration.PASS_IMPULSE_MAX
-## Core-loop feel: free ball / stalled attack soft-lock guards (R4.1).
-const LOOP_FREE_BALL_S := 2.9
-const LOOP_STALL_NO_PROGRESS_S := 5.2
-const LOOP_STALL_MIN_POSSESSION_S := 3.6
-const LOOP_PROGRESS_EPS_M := 0.75
+## Core-loop feel: free ball / stalled attack soft-lock guards (R4.1) — forwarded to SoftLockGuards.
+const LOOP_FREE_BALL_S := SoftLockGuards.LOOP_FREE_BALL_S
+const LOOP_STALL_NO_PROGRESS_S := SoftLockGuards.LOOP_STALL_NO_PROGRESS_S
+const LOOP_STALL_MIN_POSSESSION_S := SoftLockGuards.LOOP_STALL_MIN_POSSESSION_S
+const LOOP_PROGRESS_EPS_M := SoftLockGuards.LOOP_PROGRESS_EPS_M
 
 @export var home_team_path: NodePath
 @export var away_team_path: NodePath
@@ -129,6 +129,8 @@ var subs: SubstitutionOrchestration
 var fake_dribble: FakeDribbleOrchestration
 ## Give / clear / desync possession wiring (Arch §11 / R9.3 peel).
 var ball_possession: BallPossessionOrchestration
+## Orphaned-ball / stall soft-lock guards (Arch / R4.1 / R9.3 peel).
+var soft_lock_guards: SoftLockGuards
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -281,12 +283,42 @@ var _seven_m_award_team: int:
 	set(value):
 		if play_state:
 			play_state.seven_m_award_team = value
-## Core-loop soft-lock tracking (free ball / dead attack).
-var _loop_free_ball_t: float = 0.0
-var _loop_attack_team: int = -1
-var _loop_attack_t: float = 0.0
-var _loop_best_progress: float = -INF
-var _loop_no_progress_t: float = 0.0
+## Core-loop soft-lock tracking — forwarded to SoftLockGuards (smoke keeps names).
+var _loop_free_ball_t: float:
+	get:
+		return soft_lock_guards.free_ball_t if soft_lock_guards else 0.0
+	set(value):
+		if soft_lock_guards == null:
+			soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.free_ball_t = value
+var _loop_attack_team: int:
+	get:
+		return soft_lock_guards.attack_team if soft_lock_guards else -1
+	set(value):
+		if soft_lock_guards == null:
+			soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.attack_team = value
+var _loop_attack_t: float:
+	get:
+		return soft_lock_guards.attack_t if soft_lock_guards else 0.0
+	set(value):
+		if soft_lock_guards == null:
+			soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.attack_t = value
+var _loop_best_progress: float:
+	get:
+		return soft_lock_guards.best_progress if soft_lock_guards else -INF
+	set(value):
+		if soft_lock_guards == null:
+			soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.best_progress = value
+var _loop_no_progress_t: float:
+	get:
+		return soft_lock_guards.no_progress_t if soft_lock_guards else 0.0
+	set(value):
+		if soft_lock_guards == null:
+			soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.no_progress_t = value
 ## Esc help / remap / meta menu.
 var _help_open: bool = false
 var _remap_waiting: bool = false
@@ -320,6 +352,7 @@ func _init() -> void:
 	subs = SubstitutionOrchestration.new()
 	fake_dribble = FakeDribbleOrchestration.new()
 	ball_possession = BallPossessionOrchestration.new()
+	soft_lock_guards = SoftLockGuards.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -364,6 +397,8 @@ func _ready() -> void:
 		fake_dribble = FakeDribbleOrchestration.new()
 	if ball_possession == null:
 		ball_possession = BallPossessionOrchestration.new()
+	if soft_lock_guards == null:
+		soft_lock_guards = SoftLockGuards.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -387,6 +422,7 @@ func _ready() -> void:
 	subs.bind(self)
 	fake_dribble.bind(self)
 	ball_possession.bind(self)
+	soft_lock_guards.bind(self)
 	restart.bind(self)
 	_wire_goals()
 	_wire_rules()
@@ -1748,74 +1784,23 @@ func _give_ball_to(taker: Player) -> void:
 
 
 func _reset_core_loop_guards() -> void:
-	_loop_free_ball_t = 0.0
-	_loop_attack_team = -1
-	_loop_attack_t = 0.0
-	_loop_best_progress = -INF
-	_loop_no_progress_t = 0.0
+	if soft_lock_guards == null:
+		soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.bind(self)
+	soft_lock_guards.reset()
 
 
 ## Attack progress: higher when closer to the opponent goal (planar).
 func _attack_progress_of(carrier: Player) -> float:
-	if carrier == null:
-		return -INF
-	var goal_z := 20.0 if carrier.team_id == 0 else -20.0
-	return -absf(carrier.global_position.z - goal_z)
+	return SoftLockGuards.attack_progress_of(carrier)
 
 
-## R4.1 soft-lock / dead-attack guards while LIVE.
+## R4.1 soft-lock / dead-attack guards while LIVE — ownership on SoftLockGuards.
 func _tick_core_loop_guards(delta: float) -> void:
-	if match_state != MatchState.LIVE or ball == null:
-		return
-	# Ball under floor / far OOB / NaN — only when free (possessed ball follows attach).
-	if ball.carrier == null and ball.has_method("_rescue_if_lost"):
-		ball._rescue_if_lost()
-	_fix_carrier_desync()
-	if ball.carrier == null:
-		# Passes/shots in flight are not soft-locks — only recover near-stuck free balls.
-		var in_flight := (
-			ball.is_pass_in_flight()
-			or ball.linear_velocity.length() > 1.25
-			or ball.global_position.y > 1.9
-		)
-		if in_flight:
-			_loop_free_ball_t = 0.0
-		else:
-			_loop_free_ball_t += delta
-		_loop_attack_team = -1
-		_loop_attack_t = 0.0
-		_loop_no_progress_t = 0.0
-		_loop_best_progress = -INF
-		if (not in_flight) and _loop_free_ball_t >= LOOP_FREE_BALL_S:
-			_recover_orphaned_ball()
-			_loop_free_ball_t = 0.0
-		return
-	_loop_free_ball_t = 0.0
-	var carrier: Player = ball.carrier
-	if carrier.team_id != _loop_attack_team:
-		_loop_attack_team = carrier.team_id
-		_loop_attack_t = 0.0
-		_loop_best_progress = _attack_progress_of(carrier)
-		_loop_no_progress_t = 0.0
-		return
-	_loop_attack_t += delta
-	var prog := _attack_progress_of(carrier)
-	if prog > _loop_best_progress + LOOP_PROGRESS_EPS_M:
-		_loop_best_progress = prog
-		_loop_no_progress_t = 0.0
-	else:
-		_loop_no_progress_t += delta
-	# AI dead attack: nudge a forced release so possessions end in shot/turnover.
-	if (
-		carrier.ai_enabled
-		and not carrier.controlled
-		and not carrier.is_goalkeeper
-		and _loop_attack_t >= LOOP_STALL_MIN_POSSESSION_S
-		and _loop_no_progress_t >= LOOP_STALL_NO_PROGRESS_S
-	):
-		carrier._ai_force_release = true
-		carrier._ai_possess_t = maxf(carrier._ai_possess_t, Player.AI_POSSESSION_FORCE_S)
-		_loop_no_progress_t = 0.0
+	if soft_lock_guards == null:
+		soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.bind(self)
+	soft_lock_guards.tick(delta)
 
 
 ## has_ball / carrier mismatches — ownership on BallPossessionOrchestration.
@@ -1828,38 +1813,10 @@ func _fix_carrier_desync() -> void:
 
 ## Free ball stuck in play too long → give to nearest live outfielder.
 func _recover_orphaned_ball() -> void:
-	if ball == null or match_state != MatchState.LIVE:
-		return
-	if ball.carrier != null:
-		return
-	if ball.has_method("_rescue_if_lost"):
-		ball._rescue_if_lost()
-	var best: Player = null
-	var best_d := INF
-	for p in _all_players():
-		if p == null or p.is_goalkeeper or p.excluded or p.on_bench or p.match_frozen:
-			continue
-		var d := p.global_position.distance_squared_to(ball.global_position)
-		if d < best_d:
-			best_d = d
-			best = p
-	if best == null:
-		# Absolute fallback: any on-court body.
-		for p in _all_players():
-			if p != null and not p.excluded and not p.on_bench:
-				best = p
-				break
-	if best == null:
-		return
-	_give_ball_to(best)
-	rules.on_pickup(best)
-	_attack_team_id = best.team_id
-	if best.team_id == 0:
-		_set_controlled(best)
-	_reset_core_loop_guards()
-	print("CORE LOOP: recovered orphaned ball → %s" % best.name)
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule("Ball recovered", "restart")
+	if soft_lock_guards == null:
+		soft_lock_guards = SoftLockGuards.new()
+		soft_lock_guards.bind(self)
+	soft_lock_guards.recover_orphaned_ball()
 
 
 func _goalkeeper_for(team_id: int) -> Player:
