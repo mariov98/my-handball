@@ -8736,6 +8736,74 @@ func _ready() -> void:
 		away_pick_ok
 	)
 
+	# --- MatchHudPresentation (Arch / UX-004 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/match_hud_presentation.gd"):
+		push_error("Smoke match-hud peel: missing scripts/gameplay/match_hud_presentation.gd")
+		get_tree().quit(1)
+		return
+	if match_node.match_hud == null or not (match_node.match_hud is MatchHudPresentation):
+		push_error("Smoke match-hud peel: MatchController must own MatchHudPresentation")
+		get_tree().quit(1)
+		return
+	# Property forwards keep smoke / callers on MatchController names.
+	match_node._steps_hud_pulse = true
+	if not match_node.match_hud.steps_hud_pulse:
+		push_error("Smoke match-hud peel: _steps_hud_pulse must forward MatchHudPresentation")
+		get_tree().quit(1)
+		return
+	match_node._action_feedback_cd = 0.4
+	match_node._action_feedback_last_code = "smoke_reject"
+	if (
+		match_node.match_hud.action_feedback_cd < 0.39
+		or match_node.match_hud.action_feedback_last_code != "smoke_reject"
+	):
+		push_error("Smoke match-hud peel: _action_feedback_* must forward MatchHudPresentation")
+		get_tree().quit(1)
+		return
+	# Thin MC → helper paint path (rules pips consume the steps pulse).
+	_smoke_prepare_live(match_node, match_node.ball)
+	var hud_carrier: Player = match_node._first_outfield(match_node._home_players)
+	if hud_carrier == null:
+		push_error("Smoke match-hud peel: need Home outfielder for rules HUD")
+		get_tree().quit(1)
+		return
+	match_node._give_ball_to(hud_carrier)
+	match_node.rules.on_pickup(hud_carrier)
+	match_node._steps_hud_pulse = true
+	match_node._update_rules_hud()
+	if match_node.match_hud.steps_hud_pulse:
+		push_error("Smoke match-hud peel: _update_rules_hud must clear steps pulse via helper")
+		get_tree().quit(1)
+		return
+	var rules_paint_ok := true
+	# Strip refresh + flash APIs stay owned by helper (no copy change — call only).
+	match_node.score_home = 2
+	match_node.score_away = 1
+	match_node._refresh_hud()
+	match_node.match_hud.flash_rule("Smoke HUD peel", "shape")
+	var flash_ok := true
+	match_node.match_hud.tick_feedback_cd(0.5)
+	if match_node._action_feedback_cd > 0.0:
+		push_error("Smoke match-hud peel: tick_feedback_cd must drain via helper")
+		get_tree().quit(1)
+		return
+	var feedback_tick_ok := true
+	# Reset score / feedback so leftover checks stay stable.
+	match_node.score_home = 0
+	match_node.score_away = 0
+	match_node._action_feedback_cd = 0.0
+	match_node._action_feedback_last_code = ""
+	match_node._steps_hud_pulse = false
+	match_node._refresh_hud()
+	print(
+		"Smoke MatchHudPresentation OK rules_paint=",
+		rules_paint_ok,
+		" flash=",
+		flash_ok,
+		" feedback_tick=",
+		feedback_tick_ok
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
