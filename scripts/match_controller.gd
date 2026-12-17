@@ -19,6 +19,7 @@ class_name MatchController
 ## Delayed: DelayedActionQueue owns Delayed outcomes (Arch §7 peel; HUD-only by default).
 ## Subs: SubstitutionOrchestration owns dead-ball OF/GK bench cycle + swap (Arch / R4.10 peel).
 ## Fake / dribble: FakeDribbleOrchestration sequences try_fake / dribble start-stop (Arch §7 peel).
+## Possession: BallPossessionOrchestration owns give/clear/desync carrier wiring (Arch §11 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -126,6 +127,8 @@ var delayed_actions: DelayedActionQueue
 var subs: SubstitutionOrchestration
 ## Fake + dribble craft sequencing (Arch §7 / R2.5 / R4.9 peel).
 var fake_dribble: FakeDribbleOrchestration
+## Give / clear / desync possession wiring (Arch §11 / R9.3 peel).
+var ball_possession: BallPossessionOrchestration
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -316,6 +319,7 @@ func _init() -> void:
 	delayed_actions = DelayedActionQueue.new()
 	subs = SubstitutionOrchestration.new()
 	fake_dribble = FakeDribbleOrchestration.new()
+	ball_possession = BallPossessionOrchestration.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -358,6 +362,8 @@ func _ready() -> void:
 		subs = SubstitutionOrchestration.new()
 	if fake_dribble == null:
 		fake_dribble = FakeDribbleOrchestration.new()
+	if ball_possession == null:
+		ball_possession = BallPossessionOrchestration.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -380,6 +386,7 @@ func _ready() -> void:
 	shot_pass.bind(self)
 	subs.bind(self)
 	fake_dribble.bind(self)
+	ball_possession.bind(self)
 	restart.bind(self)
 	_wire_goals()
 	_wire_rules()
@@ -1533,8 +1540,11 @@ func _on_ball_picked_up(player: Player) -> void:
 	rules.on_pickup(player)
 	_sync_carrier_pivot(player)
 	_attack_team_id = player.team_id
-	if play_state:
-		play_state.set_possession(player)
+	# Possession flags live on BallPossessionOrchestration → MatchPlayState.
+	if ball_possession == null:
+		ball_possession = BallPossessionOrchestration.new()
+		ball_possession.bind(self)
+	ball_possession.note_pickup(player)
 	if simulation and player != null:
 		simulation.record_possession(player, true)
 	# Team control handoff lives on ControlHandoff (auto Home carrier).
@@ -1567,8 +1577,10 @@ func _on_ball_released(player: Player) -> void:
 		else:
 			simulation.record_shot(player, pos, meta)
 		simulation.record_possession(player, false)
-	if play_state:
-		play_state.clear_possession_refs()
+	if ball_possession == null:
+		ball_possession = BallPossessionOrchestration.new()
+		ball_possession.bind(self)
+	ball_possession.note_release()
 	_update_stats_hud(false)
 	_update_rules_hud()
 
@@ -1719,53 +1731,20 @@ func _place_set_piece(code: String, awarding_team_id: int, spot: Vector3, taker:
 	)
 
 
+## Clear carrier + sticky ignore — ownership on BallPossessionOrchestration.
 func _clear_possession() -> void:
-	if ball.carrier:
-		ball.carrier.has_ball = false
-		ball.carrier.dribbling = false
-	ball.carrier = null
-	ball._last_carrier = null
-	ball._ignore_carrier_until = 0.0
-	ball.freeze = false
-	ball.linear_velocity = Vector3.ZERO
-	ball.angular_velocity = Vector3.ZERO
-	ball.collision_layer = 4
-	ball.collision_mask = 1 | 2
-	for p in _all_players():
-		p.has_ball = false
-		p.dribbling = false
-	if play_state:
-		play_state.clear_possession_refs()
+	if ball_possession == null:
+		ball_possession = BallPossessionOrchestration.new()
+		ball_possession.bind(self)
+	ball_possession.clear_possession()
 
 
-## Reliable restart/kickoff possession — never leave a free ball after a whistle.
+## Reliable restart/kickoff possession — ownership on BallPossessionOrchestration.
 func _give_ball_to(taker: Player) -> void:
-	if taker == null or ball == null:
-		return
-	if ball.carrier and ball.carrier != taker:
-		ball.carrier.has_ball = false
-		ball.carrier.dribbling = false
-	ball.carrier = null
-	ball._last_carrier = null
-	ball._ignore_carrier_until = 0.0
-	ball.freeze = false
-	ball.linear_velocity = Vector3.ZERO
-	ball.angular_velocity = Vector3.ZERO
-	ball.global_position = taker.ball_attach.global_position
-	if not ball.try_pickup(taker):
-		# Force attach if Area/ignore timing races under load.
-		ball.carrier = taker
-		ball.freeze = true
-		ball.collision_layer = 0
-		ball.collision_mask = 0
-		ball.global_position = taker.ball_attach.global_position
-		ball.picked_up.emit(taker)
-	taker.has_ball = true
-	taker.dribbling = false
-	if play_state:
-		play_state.set_possession(taker)
-	if taker.has_method("_ai_reset_possession_tracking"):
-		taker._ai_reset_possession_tracking()
+	if ball_possession == null:
+		ball_possession = BallPossessionOrchestration.new()
+		ball_possession.bind(self)
+	ball_possession.give_ball_to(taker)
 
 
 func _reset_core_loop_guards() -> void:
@@ -1839,30 +1818,12 @@ func _tick_core_loop_guards(delta: float) -> void:
 		_loop_no_progress_t = 0.0
 
 
-## has_ball / carrier mismatches leave the match with no usable control.
+## has_ball / carrier mismatches — ownership on BallPossessionOrchestration.
 func _fix_carrier_desync() -> void:
-	if ball == null:
-		return
-	# Ball thinks it has a carrier that disagrees / is gone.
-	if ball.carrier != null:
-		var c: Player = ball.carrier
-		if not is_instance_valid(c) or c.excluded or c.on_bench:
-			_clear_possession()
-			return
-		if not c.has_ball:
-			c.has_ball = true
-			c.dribbling = false
-		# Clear stray has_ball on others.
-		for p in _all_players():
-			if p != c and p.has_ball:
-				p.has_ball = false
-				p.dribbling = false
-		return
-	# Orphan has_ball with no carrier — drop the flag; free-ball chase resumes.
-	for p in _all_players():
-		if p.has_ball:
-			p.has_ball = false
-			p.dribbling = false
+	if ball_possession == null:
+		ball_possession = BallPossessionOrchestration.new()
+		ball_possession.bind(self)
+	ball_possession.fix_carrier_desync()
 
 
 ## Free ball stuck in play too long → give to nearest live outfielder.

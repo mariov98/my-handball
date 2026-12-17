@@ -344,7 +344,7 @@ scenes/ui/          hud.tscn
 scripts/            match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
   visuals/          SkinnedPlayerVisual (GFX-M1→M5 Skeleton3D locomotion + actions + kit/numbers)
   scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
-  simulation/       MatchSimulation, MatchPlayState, PlayerRegistry, BallState, RestartOrchestration, events, stats
+  simulation/       MatchSimulation, MatchPlayState, PlayerRegistry, BallState, BallPossessionOrchestration, RestartOrchestration, events, stats
   gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + ShotPassOrchestration + SubstitutionOrchestration + FakeDribbleOrchestration + ControlHandoff
   ai/               UtilityEvaluator, AiConfigure
   tactics/          Formations (wall/restart gaps ← CompetitionRuleset), TacticalCoordinator

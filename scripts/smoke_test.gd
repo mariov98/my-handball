@@ -8443,6 +8443,90 @@ func _ready() -> void:
 		soft_ok
 	)
 
+	# --- BallPossessionOrchestration (Arch §11 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/simulation/ball_possession_orchestration.gd"):
+		push_error("Smoke possession peel: missing scripts/simulation/ball_possession_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if match_node.ball_possession == null or not (match_node.ball_possession is BallPossessionOrchestration):
+		push_error("Smoke possession peel: MatchController must own BallPossessionOrchestration")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	var poss_of: Player = match_node._first_outfield(match_node._home_players)
+	if poss_of == null:
+		push_error("Smoke possession peel: need Home outfielder")
+		get_tree().quit(1)
+		return
+	# Sticky-catch ignore must not block restart give via thin MC → helper.
+	ball._last_carrier = poss_of
+	ball._ignore_carrier_until = Time.get_ticks_msec() + 5000
+	ball.carrier = null
+	poss_of.has_ball = false
+	match_node._give_ball_to(poss_of)
+	if ball.carrier != poss_of or not poss_of.has_ball:
+		push_error("Smoke possession peel: _give_ball_to must clear sticky ignore and attach")
+		get_tree().quit(1)
+		return
+	if match_node.play_state.possession_carrier != poss_of:
+		push_error("Smoke possession peel: give_ball_to must set MatchPlayState possession")
+		get_tree().quit(1)
+		return
+	if match_node.ball_state.mode() != BallState.Mode.HELD:
+		push_error("Smoke possession peel: BallState must report Held after give")
+		get_tree().quit(1)
+		return
+	var give_ok := true
+	# Clear via thin MC → helper.
+	match_node._clear_possession()
+	if ball.carrier != null or poss_of.has_ball:
+		push_error("Smoke possession peel: _clear_possession must drop carrier + has_ball")
+		get_tree().quit(1)
+		return
+	if match_node.play_state.possession_carrier != null:
+		push_error("Smoke possession peel: clear must drop MatchPlayState possession refs")
+		get_tree().quit(1)
+		return
+	if ball._ignore_carrier_until != 0.0 or ball._last_carrier != null:
+		push_error("Smoke possession peel: clear must reset sticky ignore / last_carrier")
+		get_tree().quit(1)
+		return
+	var clear_ok := true
+	# Desync: carrier present without has_ball → fix restores flag (no clear).
+	ball.carrier = poss_of
+	poss_of.has_ball = false
+	poss_of.dribbling = false
+	match_node._fix_carrier_desync()
+	if ball.carrier != poss_of or not poss_of.has_ball:
+		push_error("Smoke possession peel: fix_carrier_desync must restore has_ball")
+		get_tree().quit(1)
+		return
+	var desync_ok := true
+	# note_pickup / note_release bookkeeping via helper (host callbacks still owned).
+	match_node.ball_possession.note_pickup(poss_of)
+	if match_node.play_state.possession_carrier != poss_of:
+		push_error("Smoke possession peel: note_pickup must set possession_carrier")
+		get_tree().quit(1)
+		return
+	match_node.ball_possession.note_release()
+	if match_node.play_state.possession_carrier != null:
+		push_error("Smoke possession peel: note_release must clear possession refs")
+		get_tree().quit(1)
+		return
+	var note_ok := true
+	# Cleanup for any trailing asserts.
+	match_node._clear_possession()
+	print(
+		"Smoke BallPossessionOrchestration OK give=",
+		give_ok,
+		" clear=",
+		clear_ok,
+		" desync=",
+		desync_ok,
+		" note=",
+		note_ok
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
