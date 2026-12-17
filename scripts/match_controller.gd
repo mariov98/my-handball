@@ -21,6 +21,7 @@ class_name MatchController
 ## Fake / dribble: FakeDribbleOrchestration sequences try_fake / dribble start-stop (Arch §7 peel).
 ## Possession: BallPossessionOrchestration owns give/clear/desync carrier wiring (Arch §11 peel).
 ## Shapes: ShapeTacticsOrchestration owns attack/defense toggle + Away pick sync (Arch / R4.6–R4.7 peel).
+## HUD: MatchHudPresentation owns flash/status/pip paint (Arch / UX-004 / R9.3 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -134,15 +135,29 @@ var ball_possession: BallPossessionOrchestration
 var soft_lock_guards: SoftLockGuards
 ## Attack/defense shape toggle + Away AI pick sync (Arch / R4.6–R4.7 / R9.3 peel).
 var shape_tactics: ShapeTacticsOrchestration
+## Match HUD flash / status / pip presentation (Arch / UX-004 / R9.3 peel).
+var match_hud: MatchHudPresentation
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
 var control_handoff: ControlHandoff
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
-## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
-var _action_feedback_cd: float = 0.0
-var _action_feedback_last_code: String = ""
+## CTRL-008 lite — forwarded to MatchHudPresentation (smoke / callers keep names).
+var _action_feedback_cd: float:
+	get:
+		return match_hud.action_feedback_cd if match_hud else 0.0
+	set(value):
+		if match_hud == null:
+			match_hud = MatchHudPresentation.new()
+		match_hud.action_feedback_cd = value
+var _action_feedback_last_code: String:
+	get:
+		return match_hud.action_feedback_last_code if match_hud else ""
+	set(value):
+		if match_hud == null:
+			match_hud = MatchHudPresentation.new()
+		match_hud.action_feedback_last_code = value
 ## Forwarded to MatchSimulation so existing callers / smoke keep working.
 var score_home: int:
 	get:
@@ -241,8 +256,14 @@ var _bench_select_i: int:
 			# Late init path — create helper so smoke can assign before _ready.
 			subs = SubstitutionOrchestration.new()
 			subs.bench_select_i = value
-## Set when rules emit step_taken so the HUD can pulse once.
-var _steps_hud_pulse: bool = false
+## Set when rules emit step_taken so the HUD can pulse once — forwarded to MatchHudPresentation.
+var _steps_hud_pulse: bool:
+	get:
+		return match_hud.steps_hud_pulse if match_hud else false
+	set(value):
+		if match_hud == null:
+			match_hud = MatchHudPresentation.new()
+		match_hud.steps_hud_pulse = value
 ## Phase 3 charge-to-shoot — forwarded to ChargeOrchestration (smoke keeps names).
 var _charging: bool:
 	get:
@@ -381,6 +402,7 @@ func _init() -> void:
 	ball_possession = BallPossessionOrchestration.new()
 	soft_lock_guards = SoftLockGuards.new()
 	shape_tactics = ShapeTacticsOrchestration.new()
+	match_hud = MatchHudPresentation.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -429,6 +451,8 @@ func _ready() -> void:
 		soft_lock_guards = SoftLockGuards.new()
 	if shape_tactics == null:
 		shape_tactics = ShapeTacticsOrchestration.new()
+	if match_hud == null:
+		match_hud = MatchHudPresentation.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -448,6 +472,7 @@ func _ready() -> void:
 	rules_ownership.bind_presentation(self, hud)
 	shoot_cam.bind(self, camera_rig, hud)
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
+	match_hud.bind(self, hud)
 	shot_pass.bind(self)
 	subs.bind(self)
 	fake_dribble.bind(self)
@@ -676,6 +701,7 @@ func _wire_rules() -> void:
 		rules_ownership.bind_presentation(self, hud)
 	elif hud != null:
 		rules_ownership.set_hud(hud)
+	_ensure_match_hud()
 	_apply_exports_to_ruleset()
 	ball.picked_up.connect(_on_ball_picked_up)
 	ball.released.connect(_on_ball_released)
@@ -764,6 +790,7 @@ func _apply_input_command(cmd: InputManager.Command) -> void:
 			_open_help_menu()
 		InputManager.Intent.TOGGLE_AIM_MODE:
 			aim_mode = AimMode.MOUSE_COURT if aim_mode == AimMode.FACE else AimMode.FACE
+			_ensure_match_hud()
 			if hud and hud.has_method("set_aim_mode"):
 				hud.set_aim_mode(_aim_mode_label())
 		InputManager.Intent.TOGGLE_ATTACK_SHAPE:
@@ -773,8 +800,8 @@ func _apply_input_command(cmd: InputManager.Command) -> void:
 		InputManager.Intent.CAMERA_RESET:
 			if camera_rig:
 				camera_rig.reset_nudge()
-			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule("Camera reset", "shape")
+			_ensure_match_hud()
+			match_hud.flash_rule("Camera reset", "shape")
 		InputManager.Intent.TOGGLE_WING_CINE:
 			if camera_rig:
 				camera_rig.wing_cinematic_enabled = not camera_rig.wing_cinematic_enabled
@@ -782,11 +809,11 @@ func _apply_input_command(cmd: InputManager.Command) -> void:
 					camera_rig.end_wing_cinematic(true)
 					if camera_rig.has_method("end_jump_shot_slowmo"):
 						camera_rig.end_jump_shot_slowmo(true)
-				if hud and hud.has_method("flash_rule"):
-					hud.flash_rule(
-						"Spectacle cam %s" % ("ON" if camera_rig.wing_cinematic_enabled else "OFF"),
-						"shape"
-					)
+				_ensure_match_hud()
+				match_hud.flash_rule(
+					"Spectacle cam %s" % ("ON" if camera_rig.wing_cinematic_enabled else "OFF"),
+					"shape"
+				)
 		InputManager.Intent.CYCLE_BENCH:
 			_cycle_bench_select()
 		InputManager.Intent.CONFIRM_SUB:
@@ -847,14 +874,14 @@ func _physics_process(delta: float) -> void:
 	_park_bench_players()
 	_update_stamina_hud()
 	_update_sub_hud()
-	if _action_feedback_cd > 0.0:
-		_action_feedback_cd = maxf(0.0, _action_feedback_cd - delta)
+	_ensure_match_hud()
+	match_hud.tick_feedback_cd(delta)
 	if match_state != MatchState.LIVE:
 		return
 	# Clock ownership lives on MatchSimulation (Arch §3).
 	var period_done := simulation.tick_clock(delta)
-	if hud and hud.has_method("set_clock"):
-		hud.set_clock(clock_remaining)
+	_ensure_match_hud()
+	match_hud.set_clock(clock_remaining)
 	_sync_arena_scoreboard()
 	_tick_exclusions(delta)
 	_tick_seven_m_ready(delta)
@@ -969,22 +996,8 @@ func _set_controlled(player: Player) -> void:
 
 
 func _refresh_controlled_hud() -> void:
-	if controlled_player == null or hud == null or not hud.has_method("set_controlled"):
-		return
-	var player := controlled_player
-	var role := "GK"
-	if not player.is_goalkeeper:
-		var ball_x := ball.global_position.x if ball else 0.0
-		role = Formations.role_label_hud(Formations.role_for(player), ball_x, false)
-	var who := player.display_name() if player.has_method("display_name") else role
-	hud.set_controlled("P1 %s · %s #%d (%s)" % [
-		who,
-		"Home" if player.team_id == 0 else "Away",
-		player.player_index + 1,
-		role
-	])
-	_update_stamina_hud()
-	_update_sub_hud()
+	_ensure_match_hud()
+	match_hud.refresh_controlled_hud()
 
 
 ## Home attack/defense toggles — ownership on ShapeTacticsOrchestration.
@@ -1074,10 +1087,10 @@ func _cycle_bench_select() -> void:
 	_update_sub_hud()
 	if pick == null:
 		return
-	if hud and hud.has_method("flash_rule"):
-		var stam := int(round(pick.stamina_01() * 100.0))
-		var kind := "GK" if pick.is_goalkeeper else "OF"
-		hud.flash_rule("Bench → %s #%d · %d%%" % [kind, pick.player_index + 1, stam], "sub")
+	_ensure_match_hud()
+	var stam := int(round(pick.stamina_01() * 100.0))
+	var kind := "GK" if pick.is_goalkeeper else "OF"
+	match_hud.flash_rule("Bench → %s #%d · %d%%" % [kind, pick.player_index + 1, stam], "sub")
 
 
 func _selected_bench_player() -> Player:
@@ -1092,31 +1105,32 @@ func _try_substitution() -> void:
 	var code := subs.try_substitution()
 	match code:
 		"live":
-			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule("Subs only on whistle", "sub")
+			_ensure_match_hud()
+			match_hud.flash_rule("Subs only on whistle", "sub")
 		"no_outgoing":
-			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule("Select a player to sub out", "sub")
+			_ensure_match_hud()
+			match_hud.flash_rule("Select a player to sub out", "sub")
 		"has_ball":
-			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule("Can't sub the ball carrier", "sub")
+			_ensure_match_hud()
+			match_hud.flash_rule("Can't sub the ball carrier", "sub")
 		"no_incoming":
-			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule(
-					"No reserve GK" if outgoing != null and outgoing.is_goalkeeper else "No bench outfielder",
-					"sub"
-				)
+			_ensure_match_hud()
+			match_hud.flash_rule(
+				"No reserve GK" if outgoing != null and outgoing.is_goalkeeper else "No bench outfielder",
+				"sub"
+			)
 		"role_mismatch":
-			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule("GK subs only with reserve GK", "sub")
+			_ensure_match_hud()
+			match_hud.flash_rule("GK subs only with reserve GK", "sub")
 		"ok":
 			var incoming := controlled_player
-			if hud and hud.has_method("flash_rule") and incoming != null:
+			if incoming != null:
+				_ensure_match_hud()
 				var role_txt := (
 					"GK" if incoming.is_goalkeeper
 					else Formations.role_label(Formations.role_for(incoming))
 				)
-				hud.flash_rule(
+				match_hud.flash_rule(
 					"SUB %s ↔ #%d (%d%%)"
 					% [role_txt, incoming.player_index + 1, int(round(incoming.stamina_01() * 100.0))],
 					"sub"
@@ -1148,21 +1162,20 @@ func _ensure_subs() -> void:
 		subs.bind(self)
 
 
+func _ensure_match_hud() -> void:
+	if match_hud == null:
+		match_hud = MatchHudPresentation.new()
+	match_hud.bind(self, hud)
+
+
 func _update_stamina_hud() -> void:
-	if hud == null or not hud.has_method("set_stamina"):
-		return
-	if controlled_player == null:
-		hud.set_stamina(1.0, false)
-		return
-	hud.set_stamina(controlled_player.stamina_01(), controlled_player.sprinting)
+	_ensure_match_hud()
+	match_hud.update_stamina_hud()
 
 
 func _update_sub_hud() -> void:
-	if hud == null or not hud.has_method("set_sub_status"):
-		return
-	_ensure_subs()
-	var status := subs.sub_hud_status()
-	hud.set_sub_status(bool(status.get("can_sub", false)), str(status.get("label", "")), int(status.get("bench_count", 0)))
+	_ensure_match_hud()
+	match_hud.update_sub_hud()
 
 
 func _cancel_charge() -> void:
@@ -1174,8 +1187,8 @@ func _cancel_charge() -> void:
 	_clear_shoot_goal_aim()
 	if controlled_player:
 		controlled_player.clear_shot_charge_motion()
-	if hud and hud.has_method("set_shot_status"):
-		hud.set_shot_status(0.0, false, "", false)
+	_ensure_match_hud()
+	match_hud.clear_shot_status()
 	if was_charging:
 		_end_shoot_cam_presentation(0.0)
 		# Existing interrupt surface (charge abort) also clears Delayed queue.
@@ -1231,21 +1244,8 @@ func _gate_action(intent: int, player: Player, extra: Dictionary = {}) -> Action
 ## CTRL-008 lite: surface Rejected / Delayed (and defensive no-ball) on HUD.
 ## Delayed does not auto-enqueue here — DelayedActionQueue stays empty in normal play.
 func _on_action_evaluated(result: ActionResult) -> void:
-	if result == null or result.request == null:
-		return
-	if result.request.source != ActionRequest.Source.HUMAN:
-		return
-	if hud == null or not hud.has_method("flash_action_feedback"):
-		return
-	# Accepted offense craft stays silent — existing pass/shoot feel owns feedback.
-	if result.is_accepted() and result.should_execute():
-		return
-	var code := result.reason_code
-	if code == _action_feedback_last_code and _action_feedback_cd > 0.0:
-		return
-	_action_feedback_last_code = code
-	_action_feedback_cd = 0.55
-	hud.flash_action_feedback(result)
+	_ensure_match_hud()
+	match_hud.flash_action_feedback(result)
 
 
 ## Arch §7: thin DelayedActionQueue tick. allow_drain stays false in match play
@@ -1399,27 +1399,8 @@ func _on_block_attempted(blocker: Player, ball_ref: Ball, success: bool) -> void
 
 
 func _update_shot_hud() -> void:
-	if hud == null or not hud.has_method("set_shot_status"):
-		return
-	if match_state != MatchState.LIVE or controlled_player == null or not controlled_player.has_ball:
-		hud.set_shot_status(0.0, false, "", false)
-		if hud.has_method("set_pass_hint"):
-			hud.set_pass_hint(false)
-		return
-	var charge := ShotCraft.charge_01(_charge_held_s) if _charging else 0.0
-	var lob := _charging and Input.is_action_pressed("lob")
-	var jump_q := ShotCraft.jump_shot_quality(controlled_player)
-	var jump_txt := ShotCraft.jump_label(jump_q)
-	if jump_txt.is_empty() and controlled_player.jump_shot_active:
-		jump_txt = ShotCraft.jump_phase_label(controlled_player.jump_shot_phase)
-	# While charging, shot HUD owns the line; otherwise surface a clear PASS prompt.
-	hud.set_shot_status(charge, lob, jump_txt, _charging or jump_q >= 0 or controlled_player.jump_shot_active)
-	if hud.has_method("set_pass_hint"):
-		var pass_type := PassCraft.resolve_pass_type(
-			Input.is_action_pressed("lob"),
-			Input.is_action_pressed("bounce_pass")
-		)
-		hud.set_pass_hint(not _charging, pass_type)
+	_ensure_match_hud()
+	match_hud.update_shot_hud()
 
 
 func _mouse_on_court() -> Variant:
@@ -1634,8 +1615,8 @@ func _sync_carrier_pivot(carrier: Player) -> void:
 
 func _on_rule_warning(code: String, message: String) -> void:
 	print("RULE WARN [%s]: %s" % [code, message])
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule(message, code)
+	_ensure_match_hud()
+	match_hud.flash_rule(message, code)
 	_update_rules_hud()
 
 
@@ -1650,8 +1631,8 @@ func _on_rule_violation(code: String, message: String, awarding_team_id: int, sp
 		simulation.record_foul(code, message, awarding_team_id, spot, fouler)
 	if _match_audio:
 		_match_audio.play_whistle()
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule(message, code)
+	_ensure_match_hud()
+	match_hud.flash_rule(message, code)
 	_clear_seven_m_ready()
 	# Wave 4 foul ladder: red → DQ; else 2-min exclusion on head touch / behind / 7 m.
 	if (
@@ -1718,8 +1699,8 @@ func _run_rule_restart(code: String, _message: String, awarding_team_id: int, sp
 
 	_refresh_hud()
 	_update_rules_hud()
-	if hud and hud.has_method("flash_restart"):
-		hud.flash_restart(code, awarding_team_id)
+	_ensure_match_hud()
+	match_hud.flash_restart(code, awarding_team_id)
 
 	await restart.await_freeze(RESTART_FREEZE)
 	if match_state == MatchState.MATCH_OVER:
@@ -1851,8 +1832,8 @@ func _begin_exclusion(fouler: Player) -> void:
 		"EXCLUSION lite: %s benched for %.0fs"
 		% [fouler.name, exclusion_seconds]
 	)
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule("2 min exclusion", "exclusion")
+	_ensure_match_hud()
+	match_hud.flash_rule("2 min exclusion", "exclusion")
 
 
 ## Wave 4 / R3.6: violent head strike → red card (DQ for the match, roster hole).
@@ -1870,8 +1851,8 @@ func _begin_red_card(fouler: Player) -> void:
 	_configure_ai()
 	_update_rules_hud()
 	print("RED CARD: %s disqualified (head contact)" % fouler.name)
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule("RED — head contact", "red_card")
+	_ensure_match_hud()
+	match_hud.flash_rule("RED — head contact", "red_card")
 
 
 func _tick_exclusions(delta: float) -> void:
@@ -1986,96 +1967,8 @@ func _tick_seven_m_ready(delta: float) -> void:
 
 
 func _update_rules_hud() -> void:
-	if hud == null:
-		return
-	var carrying := match_state == MatchState.LIVE and ball.carrier != null and not ball.carrier.is_goalkeeper
-	if hud.has_method("set_steps_status"):
-		var pulse := _steps_hud_pulse
-		_steps_hud_pulse = false
-		var drib_now := false
-		if carrying and ball.carrier != null:
-			drib_now = rules.is_dribbling() or ball.carrier.dribbling
-		# Subtle pivot cue beside Steps while holding without dribbling (R1.6 teaching).
-		var pivot_label := ""
-		if carrying and not drib_now:
-			pivot_label = rules.pivot_foot_label()
-			_sync_carrier_pivot(ball.carrier)
-		elif ball != null and ball.carrier != null and ball.carrier.has_method("clear_pivot_foot"):
-			if drib_now or not carrying:
-				if drib_now:
-					ball.carrier.clear_pivot_foot()
-		var max_steps := (
-			competition_ruleset.max_steps if competition_ruleset else HandballRules.MAX_STEPS
-		)
-		hud.set_steps_status(
-			rules.get_steps(),
-			max_steps,
-			rules.is_steps_warned(),
-			carrying,
-			pulse,
-			pivot_label
-		)
-	if hud.has_method("set_hold_status"):
-		var hold_max := (
-			competition_ruleset.hold_max_s if competition_ruleset else HandballRules.HOLD_MAX_S
-		)
-		if carrying:
-			var drib := rules.is_dribbling() or (ball.carrier != null and ball.carrier.dribbling)
-			# Wave 4: AUTO pip when soft assist started the bounce stream.
-			hud.set_hold_status(
-				rules.get_hold_remaining(),
-				hold_max,
-				true,
-				drib,
-				rules.is_hold_warned(),
-				rules.last_dribble_was_assist and drib
-			)
-		else:
-			hud.set_hold_status(0.0, hold_max, false, false, false, false)
-	if not hud.has_method("set_rules_status"):
-		return
-	# Passive (lite) stays readable during a pass flight after the warn.
-	var parts: PackedStringArray = []
-	if rules.is_passive_warned():
-		parts.append(
-			"Passive (lite) %d/%d"
-			% [rules.get_passive_receives(), rules.get_passive_max_receives()]
-		)
-	elif carrying and rules.get_passive_timer() > 3.0:
-		parts.append("Passive (lite) %.0fs" % rules.get_passive_timer())
-	# Persistent 2′ / RED pip (R6.3 / R3.5–R3.7) — both teams; not only a flash banner.
-	if hud.has_method("set_exclusion_status"):
-		var excl_rows: Array = []
-		for p in _all_players():
-			if p.disqualified:
-				excl_rows.append({
-					"label": _exclusion_hud_label(p),
-					"team_id": p.team_id,
-					"remaining": 0.0,
-					"red": true,
-					"max_s": exclusion_seconds,
-				})
-			elif p.excluded and p.exclusion_remaining > 0.0 and p.exclusion_remaining < 9000.0:
-				excl_rows.append({
-					"label": _exclusion_hud_label(p),
-					"team_id": p.team_id,
-					"remaining": p.exclusion_remaining,
-					"red": false,
-					"max_s": exclusion_seconds,
-				})
-		hud.set_exclusion_status(excl_rows)
-	if _seven_m_live:
-		var seven_max := (
-			competition_ruleset.seven_m_ready_limit_s
-			if competition_ruleset
-			else HandballRules.SEVEN_M_READY_LIMIT_S
-		)
-		var left := maxf(0.0, seven_max - _seven_m_timer)
-		parts.append("7m %.0fs" % left)
-	if parts.is_empty() and not carrying:
-		hud.set_rules_status("")
-		return
-	hud.set_rules_status(" · ".join(parts))
+	_ensure_match_hud()
+	match_hud.update_rules_hud()
 
 
 func _on_goal_scored(scoring_team_id: int, goal_owner_team_id: int) -> void:
@@ -2096,8 +1989,8 @@ func _on_goal_scored(scoring_team_id: int, goal_owner_team_id: int) -> void:
 			scorer = raw_shooter as Player
 	simulation.record_goal(scoring_team_id, goal_pos, scorer)
 	print("GOAL! Home %d — Away %d (kickoff → team %d)" % [score_home, score_away, goal_owner_team_id])
-	if hud and hud.has_method("set_score"):
-		hud.set_score(score_home, score_away)
+	_ensure_match_hud()
+	match_hud.set_score(score_home, score_away)
 	_update_stats_hud(true)
 	if _match_audio:
 		_match_audio.play_goal_cheer()
@@ -2110,8 +2003,8 @@ func _on_goal_scored(scoring_team_id: int, goal_owner_team_id: int) -> void:
 		restart = RestartOrchestration.new()
 		restart.bind(self)
 	Engine.time_scale = GOAL_SLOWMO_SCALE
-	if hud and hud.has_method("flash_goal"):
-		hud.flash_goal(scoring_team_id)
+	_ensure_match_hud()
+	match_hud.flash_goal(scoring_team_id)
 	# Conceding team (goal owner) restarts from center.
 	_pending_kickoff_team = goal_owner_team_id
 	await restart.await_freeze(GOAL_PAUSE_DELAY, true)
@@ -2139,16 +2032,16 @@ func _on_period_expired() -> void:
 		simulation.record_match_finished()
 		MetaMode.record_match_result(score_home, score_away)
 		_update_meta_hud()
-		if hud and hud.has_method("flash_match_over"):
-			hud.flash_match_over(score_home, score_away, stats_line)
+		_ensure_match_hud()
+		match_hud.flash_match_over(score_home, score_away, stats_line)
 		print(
 			"MATCH OVER. Final Home %d — Away %d · %s"
 			% [score_home, score_away, MetaMode.season_summary()]
 		)
 		_set_players_frozen(true)
 		return
-	if hud and hud.has_method("flash_period_end"):
-		hud.flash_period_end(current_period, stats_line)
+	_ensure_match_hud()
+	match_hud.flash_period_end(current_period, stats_line)
 	if restart == null:
 		restart = RestartOrchestration.new()
 		restart.bind(self)
@@ -2197,8 +2090,8 @@ func _run_kickoff(kickoff_team_id: int, reason: String = "Kickoff") -> void:
 		_set_controlled(home_ctrl)
 	_refresh_hud()
 	_update_rules_hud()
-	if hud and hud.has_method("flash_kickoff"):
-		hud.flash_kickoff(reason, kickoff_team_id)
+	_ensure_match_hud()
+	match_hud.flash_kickoff(reason, kickoff_team_id)
 	print("%s — team %d has the ball" % [reason, kickoff_team_id])
 	await restart.await_freeze(KICKOFF_FREEZE)
 	if match_state == MatchState.MATCH_OVER:
@@ -2298,17 +2191,8 @@ func _set_players_frozen(frozen: bool) -> void:
 
 
 func _refresh_hud() -> void:
-	if hud and hud.has_method("set_score"):
-		hud.set_score(score_home, score_away)
-	if hud and hud.has_method("set_clock"):
-		hud.set_clock(clock_remaining)
-	if hud and hud.has_method("set_period"):
-		hud.set_period(current_period, periods_total)
-	if hud and hud.has_method("set_aim_mode"):
-		hud.set_aim_mode(_aim_mode_label())
-	_sync_arena_scoreboard()
-	_update_shapes_hud()
-	_update_stats_hud(false)
+	_ensure_match_hud()
+	match_hud.refresh_hud()
 
 
 ## GFX-M4: keep hanging arena scoreboard in sync with HUD score/clock.
@@ -2330,11 +2214,8 @@ func _find_court() -> Court:
 
 
 func _update_stats_hud(force_visible: bool = false) -> void:
-	if hud == null or not hud.has_method("set_match_stats"):
-		return
-	if simulation == null or simulation.statistics == null:
-		return
-	hud.set_match_stats(simulation.statistics.hud_summary(), force_visible)
+	_ensure_match_hud()
+	match_hud.update_stats_hud(force_visible)
 
 
 func _first_outfield(roster: Array[Player]) -> Player:
@@ -2351,17 +2232,8 @@ func _aim_mode_label() -> String:
 
 
 func _update_meta_hud() -> void:
-	if hud == null or not hud.has_method("set_meta_status"):
-		return
-	var extra := MetaMode.season_summary()
-	if MetaMode.play_mode == MetaMode.PlayMode.TRAINING:
-		extra = "Drill shots→goals %d/%d" % [MetaMode.training_goals, maxi(1, MetaMode.training_shots)]
-	hud.set_meta_status(
-		MetaMode.mode_label(),
-		extra,
-		MetaMode.hotseat_enabled,
-		MetaMode.kit_variant
-	)
+	_ensure_match_hud()
+	match_hud.update_meta_hud()
 
 
 func _open_help_menu() -> void:
@@ -2428,8 +2300,8 @@ func _handle_help_input(event: InputEvent) -> void:
 			_remap_waiting = false
 			if hud and hud.has_method("set_help_overlay"):
 				hud.set_help_overlay(true, _help_overlay_text())
-			if hud and hud.has_method("flash_rule"):
-				hud.flash_rule("Rebound %s" % action, "sub")
+			_ensure_match_hud()
+			match_hud.flash_rule("Rebound %s" % action, "sub")
 		get_viewport().set_input_as_handled()
 		return
 	if code == KEY_ESCAPE or event.is_action_pressed("toggle_help"):
@@ -2561,8 +2433,8 @@ func _start_training_drill() -> void:
 	_attack_team_id = 0
 	_refresh_hud()
 	_update_meta_hud()
-	if hud and hud.has_method("flash_rule"):
-		hud.flash_rule("TRAINING — shoot on GK · Esc menu", "shape")
+	_ensure_match_hud()
+	match_hud.flash_rule("TRAINING — shoot on GK · Esc menu", "shape")
 	rules.end_lockout()
 	_set_players_frozen(false)
 	match_state = MatchState.LIVE
