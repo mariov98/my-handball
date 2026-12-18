@@ -5,10 +5,11 @@ class_name MatchHudPresentation
 ## (Arch / UX-004 / R9.3). Owns flash banners, score/clock/period strip refresh,
 ## rules pips (steps / hold / passive / exclusion / 7 m), controlled / stamina /
 ## sub / shot / stats / meta paint, and CTRL-008 action-feedback cooldown.
-## MatchController keeps CanvasLayer node ownership, help/remap overlay, and
-## pivot-foot side effects. Hanging arena scoreboard sync is ArenaScoreboardPresentation
-## (MC thin-delegates; refresh_hud still calls host `_sync_arena_scoreboard`).
-## Zero feel / zero copy change. Team control stays. No ActionPipeline / interrupt FSM rewrite.
+## MatchController keeps CanvasLayer node ownership and pivot-foot side effects.
+## Help/remap overlay is HelpRemapOverlay; hanging arena scoreboard sync is
+## ArenaScoreboardPresentation (MC thin-delegates; refresh_hud still calls host
+## `_sync_arena_scoreboard`). Zero feel / zero copy change. Team control stays.
+## No ActionPipeline / interrupt FSM rewrite.
 
 ## CTRL-008 lite: avoid spamming the same reject banner while a button is held.
 var action_feedback_cd: float = 0.0

@@ -8882,6 +8882,91 @@ func _ready() -> void:
 		" hud_strip_separate=true"
 	)
 
+	# --- HelpRemapOverlay (Arch / R7.1 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/help_remap_overlay.gd"):
+		push_error("Smoke help-remap peel: missing scripts/gameplay/help_remap_overlay.gd")
+		get_tree().quit(1)
+		return
+	if match_node.help_remap == null or not (match_node.help_remap is HelpRemapOverlay):
+		push_error("Smoke help-remap peel: MatchController must own HelpRemapOverlay")
+		get_tree().quit(1)
+		return
+	# CanvasLayer / HelpOverlay nodes stay on HUD — helper only paints via set_help_overlay.
+	if match_node.hud == null or not match_node.hud.has_method("set_help_overlay"):
+		push_error("Smoke help-remap peel: HUD must keep help overlay paint API")
+		get_tree().quit(1)
+		return
+	match_node._open_help_menu()
+	await get_tree().process_frame
+	if not match_node.help_remap.is_open or not match_node._help_open:
+		push_error("Smoke help-remap peel: open should set helper + MC forward is_open")
+		get_tree().quit(1)
+		return
+	if not match_node.hud.is_help_overlay_visible():
+		push_error("Smoke help-remap peel: HUD overlay should be visible after open")
+		get_tree().quit(1)
+		return
+	var peel_overlay := match_node._help_overlay_text()
+	var helper_overlay := match_node.help_remap.overlay_text()
+	if peel_overlay != helper_overlay:
+		push_error("Smoke help-remap peel: MC thin text delegate must match helper")
+		get_tree().quit(1)
+		return
+	if not peel_overlay.contains("PASS") or not peel_overlay.contains("Remap list"):
+		push_error("Smoke help-remap peel: overlay text must keep PASS + Remap list")
+		get_tree().quit(1)
+		return
+	# Remap cursor / waiting state lives on helper (reuse InputSettings; restore E after).
+	match_node.help_remap.remap_action_i = InputSettings.REMAP_ACTIONS.find("shoot")
+	if match_node.help_remap.remap_action_i < 0:
+		push_error("Smoke help-remap peel: shoot must remain in REMAP_ACTIONS")
+		get_tree().quit(1)
+		return
+	match_node.help_remap.remap_waiting = true
+	var rebind_peel := InputEventKey.new()
+	rebind_peel.pressed = true
+	rebind_peel.keycode = KEY_P
+	rebind_peel.physical_keycode = KEY_P
+	match_node.help_remap.handle_input(rebind_peel)
+	if match_node.help_remap.remap_waiting:
+		push_error("Smoke help-remap peel: successful rebind should clear remap_waiting")
+		get_tree().quit(1)
+		return
+	if not InputSettings.action_has_key("shoot", KEY_P):
+		push_error("Smoke help-remap peel: helper rebind must apply via InputSettings")
+		get_tree().quit(1)
+		return
+	var restore_peel := InputEventKey.new()
+	restore_peel.pressed = true
+	restore_peel.keycode = KEY_E
+	restore_peel.physical_keycode = KEY_E
+	InputSettings.rebind_action_to_event("shoot", restore_peel)
+	match_node._close_help_menu()
+	await get_tree().process_frame
+	if match_node.help_remap.is_open or match_node._help_open:
+		push_error("Smoke help-remap peel: close should clear helper + MC forward is_open")
+		get_tree().quit(1)
+		return
+	if match_node.hud.is_help_overlay_visible():
+		push_error("Smoke help-remap peel: HUD overlay should hide after close")
+		get_tree().quit(1)
+		return
+	# Prior peels remain owned separately.
+	var prior_hud_ok := match_node.match_hud != null and match_node.match_hud is MatchHudPresentation
+	var prior_arena_ok := (
+		match_node.arena_scoreboard != null
+		and match_node.arena_scoreboard is ArenaScoreboardPresentation
+	)
+	if not prior_hud_ok or not prior_arena_ok:
+		push_error("Smoke help-remap peel: prior MatchHudPresentation / ArenaScoreboardPresentation peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke HelpRemapOverlay OK open_close=true remap=",
+		InputSettings.action_has_key("shoot", KEY_E) or InputSettings.action_label("shoot") != "",
+		" hud_nodes_separate=true prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
