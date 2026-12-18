@@ -23,6 +23,7 @@ class_name MatchController
 ## Shapes: ShapeTacticsOrchestration owns attack/defense toggle + Away pick sync (Arch / R4.6–R4.7 peel).
 ## HUD: MatchHudPresentation owns flash/status/pip paint (Arch / UX-004 / R9.3 peel).
 ## Arena: ArenaScoreboardPresentation owns hanging scoreboard sync (GFX-M4 / R9.3 peel).
+## Help / remap: HelpRemapOverlay owns Esc/F1 help + remaps (Arch / R7.1 / R9.3 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -140,6 +141,8 @@ var shape_tactics: ShapeTacticsOrchestration
 var match_hud: MatchHudPresentation
 ## Hanging arena scoreboard sync (GFX-M4 / R9.3 peel) — separate from MatchHudPresentation strip.
 var arena_scoreboard: ArenaScoreboardPresentation
+## Esc/F1 help + remap overlay (Arch / R7.1 / R9.3 peel) — CanvasLayer nodes stay on HUD.
+var help_remap: HelpRemapOverlay
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -370,10 +373,25 @@ var _loop_no_progress_t: float:
 		if soft_lock_guards == null:
 			soft_lock_guards = SoftLockGuards.new()
 		soft_lock_guards.no_progress_t = value
-## Esc help / remap / meta menu.
-var _help_open: bool = false
-var _remap_waiting: bool = false
-var _remap_action_i: int = 0
+## Esc help / remap / meta menu — forwarded to HelpRemapOverlay (smoke / callers keep names).
+var _help_open: bool:
+	get:
+		return help_remap.is_open if help_remap else false
+	set(value):
+		_ensure_help_remap()
+		help_remap.is_open = value
+var _remap_waiting: bool:
+	get:
+		return help_remap.remap_waiting if help_remap else false
+	set(value):
+		_ensure_help_remap()
+		help_remap.remap_waiting = value
+var _remap_action_i: int:
+	get:
+		return help_remap.remap_action_i if help_remap else 0
+	set(value):
+		_ensure_help_remap()
+		help_remap.remap_action_i = value
 var _match_audio: MatchAudio
 ## Away hotseat control (local 2P substitute for online).
 var away_controlled_player: Player = null
@@ -407,6 +425,7 @@ func _init() -> void:
 	shape_tactics = ShapeTacticsOrchestration.new()
 	match_hud = MatchHudPresentation.new()
 	arena_scoreboard = ArenaScoreboardPresentation.new()
+	help_remap = HelpRemapOverlay.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -459,6 +478,8 @@ func _ready() -> void:
 		match_hud = MatchHudPresentation.new()
 	if arena_scoreboard == null:
 		arena_scoreboard = ArenaScoreboardPresentation.new()
+	if help_remap == null:
+		help_remap = HelpRemapOverlay.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -480,6 +501,7 @@ func _ready() -> void:
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
 	match_hud.bind(self, hud)
 	arena_scoreboard.bind(self, _find_court())
+	help_remap.bind(self, hud)
 	shot_pass.bind(self)
 	subs.bind(self)
 	fake_dribble.bind(self)
@@ -763,9 +785,10 @@ func _setup_block_trace() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Help / remap overlay stays on MatchController (Esc menu / remaps / hotseat meta).
-	if _help_open:
-		_handle_help_input(event)
+	# Help / remap overlay ownership lives on HelpRemapOverlay (Esc menu / remaps / hotseat meta).
+	_ensure_help_remap()
+	if help_remap.is_open:
+		help_remap.handle_input(event)
 		return
 	if input_manager == null:
 		input_manager = InputManager.new()
@@ -2248,115 +2271,31 @@ func _update_meta_hud() -> void:
 	match_hud.update_meta_hud()
 
 
+func _ensure_help_remap() -> void:
+	if help_remap == null:
+		help_remap = HelpRemapOverlay.new()
+	help_remap.bind(self, hud)
+
+
+## Thin delegate — Esc/F1 help + remap ownership lives on HelpRemapOverlay.
 func _open_help_menu() -> void:
-	_help_open = true
-	_remap_waiting = false
-	# Soft overlay — do not pause the tree (keeps clock/smoke stable).
-	_set_players_frozen(true)
-	if hud and hud.has_method("set_help_overlay"):
-		hud.set_help_overlay(true, _help_overlay_text())
+	_ensure_help_remap()
+	help_remap.open()
 
 
 func _close_help_menu() -> void:
-	_help_open = false
-	_remap_waiting = false
-	if match_state == MatchState.LIVE:
-		_set_players_frozen(false)
-	if hud and hud.has_method("set_help_overlay"):
-		hud.set_help_overlay(false, "")
+	_ensure_help_remap()
+	help_remap.close()
 
 
 func _help_overlay_text() -> String:
-	var lines: PackedStringArray = []
-	lines.append("=== MyHandball help / settings (Esc closes) ===")
-	lines.append("Mode: %s · %s · Kit pack %d · Hotseat %s" % [
-		MetaMode.mode_label(),
-		MetaMode.season_summary(),
-		MetaMode.kit_variant,
-		"ON" if MetaMode.hotseat_enabled else "OFF",
-	])
-	# Pass must be obvious — live bindings from InputMap (keyboard + pad).
-	var pass_keys := InputSettings.pass_binding_summary()
-	lines.append("★★ PASS = %s  (instant; cancels shoot charge; never fires a shot)" % pass_keys)
-	lines.append("   Bounce pass: hold B / D-pad Left + PASS · Lob pass: hold F / LT + PASS")
-	lines.append("M cycle mode · H hotseat · K kit pack · T start training drill")
-	lines.append("B back to main menu (unloads match)")
-	lines.append("↑↓ select action · Enter rebind · R reset selected key")
-	lines.append("--- Remap list ---")
-	var i := 0
-	for action in InputSettings.REMAP_ACTIONS:
-		var mark := ">" if i == _remap_action_i else " "
-		var wait := "  << press new key >>" if _remap_waiting and i == _remap_action_i else ""
-		var label := InputSettings.action_label(action)
-		if action == "pass_ball":
-			lines.append("%s PASS (pass_ball) = %s%s" % [mark, label, wait])
-		else:
-			lines.append("%s %s = %s%s" % [mark, action, label, wait])
-		i += 1
-	for tip in InputSettings.help_lines():
-		lines.append(tip)
-	return "\n".join(lines)
+	_ensure_help_remap()
+	return help_remap.overlay_text()
 
 
 func _handle_help_input(event: InputEvent) -> void:
-	if not (event is InputEventKey and event.pressed and not event.echo):
-		if event.is_action_pressed("toggle_help"):
-			_close_help_menu()
-			get_viewport().set_input_as_handled()
-		return
-	var key := event as InputEventKey
-	var code := key.physical_keycode if key.physical_keycode != KEY_NONE else key.keycode
-	if _remap_waiting:
-		var action := InputSettings.REMAP_ACTIONS[_remap_action_i]
-		if InputSettings.rebind_action_to_event(action, event):
-			_remap_waiting = false
-			if hud and hud.has_method("set_help_overlay"):
-				hud.set_help_overlay(true, _help_overlay_text())
-			_ensure_match_hud()
-			match_hud.flash_rule("Rebound %s" % action, "sub")
-		get_viewport().set_input_as_handled()
-		return
-	if code == KEY_ESCAPE or event.is_action_pressed("toggle_help"):
-		_close_help_menu()
-		get_viewport().set_input_as_handled()
-		return
-	if code == KEY_UP or code == KEY_W:
-		_remap_action_i = (_remap_action_i - 1 + InputSettings.REMAP_ACTIONS.size()) % InputSettings.REMAP_ACTIONS.size()
-	elif code == KEY_DOWN or code == KEY_S:
-		_remap_action_i = (_remap_action_i + 1) % InputSettings.REMAP_ACTIONS.size()
-	elif code == KEY_ENTER or code == KEY_KP_ENTER:
-		_remap_waiting = true
-	elif code == KEY_R:
-		InputSettings.reset_action_defaults(InputSettings.REMAP_ACTIONS[_remap_action_i])
-		# Soft note: full defaults need project reload; clear saved override.
-		_remap_waiting = false
-	elif code == KEY_M:
-		MetaMode.cycle_play_mode()
-		_update_meta_hud()
-	elif code == KEY_H:
-		MetaMode.toggle_hotseat()
-		_update_meta_hud()
-		if MetaMode.hotseat_enabled:
-			_ensure_away_hotseat()
-		else:
-			_clear_away_hotseat()
-	elif code == KEY_K:
-		MetaMode.cycle_kit_variant()
-		_apply_kit_variants()
-		_update_meta_hud()
-	elif code == KEY_T:
-		_close_help_menu()
-		_start_training_drill()
-		get_viewport().set_input_as_handled()
-		return
-	elif code == KEY_B:
-		_close_help_menu()
-		SceneManager.go_to_main()
-		get_viewport().set_input_as_handled()
-		return
-	if hud and hud.has_method("set_help_overlay"):
-		hud.set_help_overlay(true, _help_overlay_text())
-	get_viewport().set_input_as_handled()
+	_ensure_help_remap()
+	help_remap.handle_input(event)
 
 
 func _apply_kit_variants() -> void:
