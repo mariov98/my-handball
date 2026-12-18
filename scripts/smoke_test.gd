@@ -8967,6 +8967,99 @@ func _ready() -> void:
 		" hud_nodes_separate=true prior_peels=true"
 	)
 
+	# --- MatchCameraPresentation (Arch / R5.1–R5.3 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/match_camera_presentation.gd"):
+		push_error("Smoke match-camera peel: missing scripts/gameplay/match_camera_presentation.gd")
+		get_tree().quit(1)
+		return
+	if match_node.match_camera == null or not (match_node.match_camera is MatchCameraPresentation):
+		push_error("Smoke match-camera peel: MatchController must own MatchCameraPresentation")
+		get_tree().quit(1)
+		return
+	# ShootCamPresentation stays separate — do not merge with elevated match cam.
+	if match_node.shoot_cam == null or not (match_node.shoot_cam is ShootCamPresentation):
+		push_error("Smoke match-camera peel: ShootCamPresentation must stay separate owner")
+		get_tree().quit(1)
+		return
+	var peel_cam: CameraRig = match_node.camera_rig
+	if peel_cam == null:
+		push_error("Smoke match-camera peel: CameraRig node required")
+		get_tree().quit(1)
+		return
+	# Attack-side thin delegate → helper → CameraRig (elevated 3/4 facing).
+	# Free the ball so last attack_team_id drives facing (carrier would overwrite).
+	var peel_saved_carrier: Node = match_node.ball.carrier
+	match_node.ball.carrier = null
+	match_node._attack_team_id = 1
+	match_node._update_camera_attack_side()
+	if absf(peel_cam.get_target_attack_sign() - (-1.0)) > 0.001:
+		push_error("Smoke match-camera peel: attack-side delegate must set away-facing target")
+		get_tree().quit(1)
+		return
+	match_node.match_camera.set_attack_for_team(0)
+	if match_node._attack_team_id != 0 or absf(peel_cam.get_target_attack_sign() - 1.0) > 0.001:
+		push_error("Smoke match-camera peel: set_attack_for_team must sync host + CameraRig")
+		get_tree().quit(1)
+		return
+	if peel_saved_carrier != null and is_instance_valid(peel_saved_carrier):
+		match_node.ball.carrier = peel_saved_carrier
+	var attack_side_ok := true
+	# Nudge ownership: helper apply → CameraRig offsets; reset clears (zero feel).
+	peel_cam.reset_nudge()
+	peel_cam.apply_nudge_input(1.0, 0.0, 0.5, 0.25)
+	if absf(peel_cam.nudge_yaw) < 0.05:
+		push_error("Smoke match-camera peel: CameraRig nudge baseline should still accumulate")
+		get_tree().quit(1)
+		return
+	match_node._update_camera_nudge(0.16)
+	match_node.match_camera.reset_nudge()
+	if absf(peel_cam.nudge_yaw) > 0.001 or absf(peel_cam.nudge_height) > 0.001:
+		push_error("Smoke match-camera peel: reset_nudge must clear offsets")
+		get_tree().quit(1)
+		return
+	var nudge_ok := true
+	# Spectacle toggle ownership (R5.3) — restore enabled after.
+	var wing_was := peel_cam.wing_cinematic_enabled
+	peel_cam.wing_cinematic_enabled = true
+	var toggled_off := not match_node.match_camera.toggle_wing_cinematic()
+	if not toggled_off or peel_cam.wing_cinematic_enabled:
+		push_error("Smoke match-camera peel: toggle_wing_cinematic should disable spectacle")
+		get_tree().quit(1)
+		return
+	peel_cam.trigger_wing_cinematic()
+	if peel_cam.is_wing_cinematic_active():
+		push_error("Smoke match-camera peel: disabled spectacle must block wing trigger")
+		get_tree().quit(1)
+		return
+	var toggled_on := match_node.match_camera.toggle_wing_cinematic()
+	if not toggled_on or not peel_cam.wing_cinematic_enabled:
+		push_error("Smoke match-camera peel: toggle should restore spectacle ON")
+		get_tree().quit(1)
+		return
+	peel_cam.wing_cinematic_enabled = wing_was
+	var wing_toggle_ok := true
+	# Prior peels remain owned separately (HelpRemap / ShootCam / HUD / Arena).
+	var prior_help_ok := match_node.help_remap != null and match_node.help_remap is HelpRemapOverlay
+	var prior_shoot_ok := match_node.shoot_cam != null and match_node.shoot_cam is ShootCamPresentation
+	var prior_hud2_ok := match_node.match_hud != null and match_node.match_hud is MatchHudPresentation
+	var prior_arena2_ok := (
+		match_node.arena_scoreboard != null
+		and match_node.arena_scoreboard is ArenaScoreboardPresentation
+	)
+	if not prior_help_ok or not prior_shoot_ok or not prior_hud2_ok or not prior_arena2_ok:
+		push_error("Smoke match-camera peel: prior HelpRemap / ShootCam / HUD / Arena peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke MatchCameraPresentation OK attack_side=",
+		attack_side_ok,
+		" nudge=",
+		nudge_ok,
+		" wing_toggle=",
+		wing_toggle_ok,
+		" shoot_cam_separate=true prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
