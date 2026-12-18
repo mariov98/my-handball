@@ -8804,6 +8804,84 @@ func _ready() -> void:
 		feedback_tick_ok
 	)
 
+	# --- ArenaScoreboardPresentation (Arch / GFX-M4 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/arena_scoreboard_presentation.gd"):
+		push_error("Smoke arena-scoreboard peel: missing scripts/gameplay/arena_scoreboard_presentation.gd")
+		get_tree().quit(1)
+		return
+	if match_node.arena_scoreboard == null or not (match_node.arena_scoreboard is ArenaScoreboardPresentation):
+		push_error("Smoke arena-scoreboard peel: MatchController must own ArenaScoreboardPresentation")
+		get_tree().quit(1)
+		return
+	# Keep MatchHudPresentation strip ownership separate from hanging board sync.
+	if match_node.match_hud == null or not (match_node.match_hud is MatchHudPresentation):
+		push_error("Smoke arena-scoreboard peel: MatchHudPresentation strip must stay separate")
+		get_tree().quit(1)
+		return
+	var sb_court: Court = match_node._find_court()
+	if sb_court == null or not sb_court.has_arena_presentation():
+		push_error("Smoke arena-scoreboard peel: Court arena presentation required")
+		get_tree().quit(1)
+		return
+	match_node.score_home = 4
+	match_node.score_away = 3
+	match_node.clock_remaining = 61.0
+	match_node.current_period = 2
+	match_node._sync_arena_scoreboard()
+	await get_tree().process_frame
+	var peel_home := sb_court.get_node_or_null("Scoreboard/HomeScore") as Label3D
+	var peel_away := sb_court.get_node_or_null("Scoreboard/AwayScore") as Label3D
+	var peel_clock := sb_court.get_node_or_null("Scoreboard/Clock") as Label3D
+	var peel_period := sb_court.get_node_or_null("Scoreboard/Period") as Label3D
+	if peel_home == null or peel_home.text != "4":
+		push_error("Smoke arena-scoreboard peel: home sync failed (got %s)" % (peel_home.text if peel_home else "null"))
+		get_tree().quit(1)
+		return
+	if peel_away == null or peel_away.text != "3":
+		push_error("Smoke arena-scoreboard peel: away sync failed (got %s)" % (peel_away.text if peel_away else "null"))
+		get_tree().quit(1)
+		return
+	if peel_clock == null or peel_clock.text != "1:01":
+		push_error("Smoke arena-scoreboard peel: clock sync failed (got %s)" % (peel_clock.text if peel_clock else "null"))
+		get_tree().quit(1)
+		return
+	var arena_sync_ok := true
+	# End-state paint ownership (period/match over seam).
+	match_node.score_home = 5
+	match_node.score_away = 5
+	match_node.clock_remaining = 0.0
+	match_node.arena_scoreboard.paint_end_state()
+	await get_tree().process_frame
+	if peel_home.text != "5" or peel_away.text != "5" or peel_clock.text != "0:00":
+		push_error(
+			"Smoke arena-scoreboard peel: paint_end_state failed (home=%s away=%s clock=%s)"
+			% [peel_home.text, peel_away.text, peel_clock.text]
+		)
+		get_tree().quit(1)
+		return
+	var arena_end_state_ok := true
+	if peel_period == null or not String(peel_period.text).begins_with("P2"):
+		push_error("Smoke arena-scoreboard peel: period face missing (got %s)" % (peel_period.text if peel_period else "null"))
+		get_tree().quit(1)
+		return
+	var arena_period_ok := true
+	# Reset so leftover checks stay stable.
+	match_node.score_home = 0
+	match_node.score_away = 0
+	match_node.clock_remaining = match_node.period_length_seconds
+	match_node.current_period = 1
+	match_node._sync_arena_scoreboard()
+	match_node._refresh_hud()
+	print(
+		"Smoke ArenaScoreboardPresentation OK sync=",
+		arena_sync_ok,
+		" end_state=",
+		arena_end_state_ok,
+		" period=",
+		arena_period_ok,
+		" hud_strip_separate=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
