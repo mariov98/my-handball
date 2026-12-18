@@ -24,6 +24,8 @@ class_name MatchController
 ## HUD: MatchHudPresentation owns flash/status/pip paint (Arch / UX-004 / R9.3 peel).
 ## Arena: ArenaScoreboardPresentation owns hanging scoreboard sync (GFX-M4 / R9.3 peel).
 ## Help / remap: HelpRemapOverlay owns Esc/F1 help + remaps (Arch / R7.1 / R9.3 peel).
+## Match cam: MatchCameraPresentation owns elevated 3/4 / nudge / spectacle toggle (R5.1–R5.3 / R9.3 peel).
+## Shoot cam: ShootCamPresentation stays separate (R5.4) — handoff only, do not merge.
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -143,6 +145,8 @@ var match_hud: MatchHudPresentation
 var arena_scoreboard: ArenaScoreboardPresentation
 ## Esc/F1 help + remap overlay (Arch / R7.1 / R9.3 peel) — CanvasLayer nodes stay on HUD.
 var help_remap: HelpRemapOverlay
+## Elevated match-camera presentation (R5.1–R5.3 / R9.3 peel) — separate from ShootCamPresentation.
+var match_camera: MatchCameraPresentation
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -426,6 +430,7 @@ func _init() -> void:
 	match_hud = MatchHudPresentation.new()
 	arena_scoreboard = ArenaScoreboardPresentation.new()
 	help_remap = HelpRemapOverlay.new()
+	match_camera = MatchCameraPresentation.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -480,6 +485,8 @@ func _ready() -> void:
 		arena_scoreboard = ArenaScoreboardPresentation.new()
 	if help_remap == null:
 		help_remap = HelpRemapOverlay.new()
+	if match_camera == null:
+		match_camera = MatchCameraPresentation.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -499,6 +506,7 @@ func _ready() -> void:
 	rules_ownership.bind_presentation(self, hud)
 	shoot_cam.bind(self, camera_rig, hud)
 	shoot_cam.set_speeds(shoot_aim_stick_speed, shoot_aim_mouse_sens)
+	_ensure_match_camera()
 	match_hud.bind(self, hud)
 	arena_scoreboard.bind(self, _find_court())
 	help_remap.bind(self, hud)
@@ -828,22 +836,18 @@ func _apply_input_command(cmd: InputManager.Command) -> void:
 		InputManager.Intent.TOGGLE_DEFENSE_SHAPE:
 			_toggle_home_defense_shape()
 		InputManager.Intent.CAMERA_RESET:
-			if camera_rig:
-				camera_rig.reset_nudge()
+			_ensure_match_camera()
+			match_camera.reset_nudge()
 			_ensure_match_hud()
 			match_hud.flash_rule("Camera reset", "shape")
 		InputManager.Intent.TOGGLE_WING_CINE:
-			if camera_rig:
-				camera_rig.wing_cinematic_enabled = not camera_rig.wing_cinematic_enabled
-				if not camera_rig.wing_cinematic_enabled:
-					camera_rig.end_wing_cinematic(true)
-					if camera_rig.has_method("end_jump_shot_slowmo"):
-						camera_rig.end_jump_shot_slowmo(true)
-				_ensure_match_hud()
-				match_hud.flash_rule(
-					"Spectacle cam %s" % ("ON" if camera_rig.wing_cinematic_enabled else "OFF"),
-					"shape"
-				)
+			_ensure_match_camera()
+			var spectacle_on := match_camera.toggle_wing_cinematic()
+			_ensure_match_hud()
+			match_hud.flash_rule(
+				"Spectacle cam %s" % ("ON" if spectacle_on else "OFF"),
+				"shape"
+			)
 		InputManager.Intent.CYCLE_BENCH:
 			_cycle_bench_select()
 		InputManager.Intent.CONFIRM_SUB:
@@ -1451,42 +1455,21 @@ func _mouse_on_court() -> Variant:
 
 
 func _update_camera_attack_side() -> void:
-	# Camera sits behind the team that has (or last had) the ball.
-	if ball.carrier:
-		_attack_team_id = ball.carrier.team_id
-	camera_rig.set_attack_direction(_attack_team_id == 0)
+	# Elevated attack-side ownership lives on MatchCameraPresentation.
+	_ensure_match_camera()
+	match_camera.update_attack_side()
 
 
-## Wave 6 R5.2: nudge yaw / zoom / height from keys or right stick.
+## Wave 6 R5.2: nudge yaw / zoom / height — MatchCameraPresentation owns tick.
 func _update_camera_nudge(delta: float) -> void:
-	if camera_rig == null or match_state == MatchState.MATCH_OVER:
-		return
-	# Shoot / spectacle close-up owns the frame — don't fight it with nudge.
-	if camera_rig.is_shoot_cam_active():
-		return
-	if camera_rig.has_method("is_jump_shot_slowmo_active") and camera_rig.is_jump_shot_slowmo_active():
-		return
-	var yaw := Input.get_axis("camera_yaw_left", "camera_yaw_right")
-	var zoom := Input.get_axis("camera_zoom_in", "camera_zoom_out")
-	var height := Input.get_axis("camera_height_down", "camera_height_up")
-	# Right stick (look_*): X = yaw, Y = zoom (up = closer).
-	yaw += Input.get_axis("look_left", "look_right")
-	var stick_y := Input.get_axis("look_up", "look_down")
-	# Stick up (negative look_down axis in Godot often) → zoom in.
-	zoom += -stick_y
-	if absf(yaw) < 0.08:
-		yaw = 0.0
-	if absf(zoom) < 0.08:
-		zoom = 0.0
-	if absf(height) < 0.08:
-		height = 0.0
-	if absf(yaw) > 0.001 or absf(zoom) > 0.001 or absf(height) > 0.001:
-		camera_rig.apply_nudge_input(yaw, zoom, height, delta)
+	_ensure_match_camera()
+	match_camera.update_nudge(delta, match_state == MatchState.MATCH_OVER)
 
 
 ## Shoot cam + goal crosshair while charging (windup / aim). Restores after release/cancel.
 ## Jump-to-shoot: keep close-up + crosshair while airborne with the ball (charge or live aim).
-## Presentation bookkeeping lives on ShootCamPresentation; CameraRig stays MC-owned.
+## Presentation bookkeeping lives on ShootCamPresentation; elevated match cam on MatchCameraPresentation.
+## CameraRig node stays scene-owned; helpers drive it.
 func _update_shoot_cam_and_crosshair() -> void:
 	if shoot_cam == null:
 		shoot_cam = ShootCamPresentation.new()
@@ -1716,8 +1699,8 @@ func _run_rule_restart(code: String, _message: String, awarding_team_id: int, sp
 	if taker:
 		RestartOrchestration.pose_rule_taker(taker, code, awarding_team_id, spot)
 		_give_ball_to(taker)
-		_attack_team_id = awarding_team_id
-		camera_rig.set_attack_direction(awarding_team_id == 0)
+		_ensure_match_camera()
+		match_camera.set_attack_for_team(awarding_team_id)
 		rules.on_pickup(taker)
 
 	# Prefer controlling the home taker on home awards; else first outfield.
@@ -2114,8 +2097,8 @@ func _run_kickoff(kickoff_team_id: int, reason: String = "Kickoff") -> void:
 		RestartOrchestration.pose_kickoff_taker(taker, kickoff_team_id)
 		_resolve_player_overlaps(taker)
 		_give_ball_to(taker)
-		_attack_team_id = kickoff_team_id
-		camera_rig.set_attack_direction(kickoff_team_id == 0)
+		_ensure_match_camera()
+		match_camera.set_attack_for_team(kickoff_team_id)
 		rules.on_pickup(taker)
 	# Human always controls Home via ControlHandoff (ride taker or defensive outfielder).
 	var home_ctrl := ControlHandoff.pick_home_control(
@@ -2277,6 +2260,12 @@ func _ensure_help_remap() -> void:
 	help_remap.bind(self, hud)
 
 
+func _ensure_match_camera() -> void:
+	if match_camera == null:
+		match_camera = MatchCameraPresentation.new()
+	match_camera.bind(self, camera_rig)
+
+
 ## Thin delegate — Esc/F1 help + remap ownership lives on HelpRemapOverlay.
 func _open_help_menu() -> void:
 	_ensure_help_remap()
@@ -2380,8 +2369,8 @@ func _start_training_drill() -> void:
 		gk.global_position = Vector3(0.0, 0.0, 17.5)
 		gk.rotation.y = PI
 		gk.velocity = Vector3.ZERO
-	camera_rig.set_attack_direction(true)
-	_attack_team_id = 0
+	_ensure_match_camera()
+	match_camera.set_attack_for_team(0)
 	_refresh_hud()
 	_update_meta_hud()
 	_ensure_match_hud()
