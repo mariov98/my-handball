@@ -349,7 +349,7 @@ scripts/            match_controller, player, ball, craft helpers, camera, HUD, 
   ai/               UtilityEvaluator, AiConfigure
   tactics/          Formations (wall/restart gaps ← CompetitionRuleset), TacticalCoordinator, ShapeTacticsOrchestration
   rules/            HandballRules, FoulDetector, CompetitionRuleset, MatchRulesOwnership, WallCue, ExclusionBookkeeping, SetPieceRestart
-  players/          PlayerDefinition, PlayerRuntimeState
+  players/          PlayerDefinition, PlayerRuntimeState, RosterFactory
 resources/          players sample .tres; rules/default_competition_ruleset.tres; materials / physics (reserved)
 ```
 

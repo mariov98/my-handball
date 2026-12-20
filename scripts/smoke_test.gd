@@ -9060,6 +9060,66 @@ func _ready() -> void:
 		" shoot_cam_separate=true prior_peels=true"
 	)
 
+	# --- RosterFactory (Arch §9 / Phase G / R4.10 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/players/roster_factory.gd"):
+		push_error("Smoke roster peel: missing scripts/players/roster_factory.gd")
+		get_tree().quit(1)
+		return
+	if match_node.roster_factory == null or not (match_node.roster_factory is RosterFactory):
+		push_error("Smoke roster peel: MatchController must own RosterFactory")
+		get_tree().quit(1)
+		return
+	# Subs / training mutate court vs bench — assert spawn identity, not live slots.
+	if match_node._home_players.size() != 10 or match_node._away_players.size() != 10:
+		push_error("Smoke roster peel: expected 7+3 spawned players per team")
+		get_tree().quit(1)
+		return
+	var peel_home_names: Dictionary = {}
+	var peel_away_names: Dictionary = {}
+	for p in match_node._home_players:
+		if p.definition == null or p.roster_name == "":
+			push_error("Smoke roster peel: Home spawn must stamp definition + roster_name")
+			get_tree().quit(1)
+			return
+		peel_home_names[p.roster_name] = true
+	for p in match_node._away_players:
+		if p.definition == null or p.roster_name == "":
+			push_error("Smoke roster peel: Away spawn must stamp definition + roster_name")
+			get_tree().quit(1)
+			return
+		peel_away_names[p.roster_name] = true
+	if not peel_home_names.has("Ramos") or not peel_home_names.has("Silva"):
+		push_error("Smoke roster peel: Home sandbox names Ramos / Silva must stay")
+		get_tree().quit(1)
+		return
+	if not peel_away_names.has("Keller") or not peel_away_names.has("Weber"):
+		push_error("Smoke roster peel: Away sandbox names Keller / Weber must stay")
+		get_tree().quit(1)
+		return
+	if match_node._sandbox_roster_name(0, 3, false) != RosterFactory.sandbox_name(0, 3, false):
+		push_error("Smoke roster peel: MC name delegate must match RosterFactory")
+		get_tree().quit(1)
+		return
+	if RosterFactory.sandbox_name(0, 0, true) != "Ramos" or RosterFactory.sandbox_name(1, 3, false) != "Weber":
+		push_error("Smoke roster peel: sandbox name table must stay unchanged")
+		get_tree().quit(1)
+		return
+	var spawn_ok := true
+	# Prior peels remain owned separately.
+	var prior_cam_ok := match_node.match_camera != null and match_node.match_camera is MatchCameraPresentation
+	var prior_help3_ok := match_node.help_remap != null and match_node.help_remap is HelpRemapOverlay
+	var prior_reg_ok := match_node.registry != null and match_node.registry is PlayerRegistry
+	var prior_sub_ok := match_node.subs != null and match_node.subs is SubstitutionOrchestration
+	if not prior_cam_ok or not prior_help3_ok or not prior_reg_ok or not prior_sub_ok:
+		push_error("Smoke roster peel: prior MatchCamera / HelpRemap / PlayerRegistry / Subs peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke RosterFactory OK spawn=",
+		spawn_ok,
+		" names=true definitions=true prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
