@@ -348,7 +348,7 @@ scripts/            match_controller, player, ball, craft helpers, camera, HUD, 
   gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + MatchCameraPresentation + ShotPassOrchestration + SubstitutionOrchestration + FakeDribbleOrchestration + MatchHudPresentation + ArenaScoreboardPresentation + HelpRemapOverlay + ControlHandoff
   ai/               UtilityEvaluator, AiConfigure
   tactics/          Formations (wall/restart gaps ← CompetitionRuleset), TacticalCoordinator, ShapeTacticsOrchestration
-  rules/            HandballRules, FoulDetector, CompetitionRuleset, MatchRulesOwnership, WallCue, ExclusionBookkeeping, SetPieceRestart
+  rules/            HandballRules, FoulDetector, CompetitionRuleset, MatchRulesOwnership, WallCue, SevenMeterReady, ExclusionBookkeeping, SetPieceRestart
   players/          PlayerDefinition, PlayerRuntimeState, RosterFactory
 resources/          players sample .tres; rules/default_competition_ruleset.tres; materials / physics (reserved)
 ```
