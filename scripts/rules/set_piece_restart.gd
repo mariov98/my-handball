@@ -77,7 +77,7 @@ static func slot_for(
 
 
 ## Place both teams into set-piece shape (9 m wall / 7 m / throw-in / goal throw).
-## `resolve_overlaps` is optional Callable(anchor: Player) — MatchController nudge.
+## `resolve_overlaps` is optional Callable(anchor: Player) — KickoffPlacement nudge.
 static func place(
 	players: Array,
 	code: String,
