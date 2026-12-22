@@ -9204,6 +9204,104 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# --- SevenMeterReady (Arch §14 / R3.11 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/rules/seven_meter_ready.gd"):
+		push_error("Smoke 7m-ready peel: missing scripts/rules/seven_meter_ready.gd")
+		get_tree().quit(1)
+		return
+	if match_node.seven_meter_ready == null or not (match_node.seven_meter_ready is SevenMeterReady):
+		push_error("Smoke 7m-ready peel: MatchController must own SevenMeterReady")
+		get_tree().quit(1)
+		return
+	# Flags stay on MatchPlayState — MC property forwards must still round-trip.
+	match_node._seven_m_live = true
+	match_node._seven_m_timer = 1.25
+	match_node._seven_m_award_team = 0
+	if (
+		not match_node.play_state.seven_m_live
+		or absf(match_node.play_state.seven_m_timer - 1.25) > 0.001
+		or match_node.play_state.seven_m_award_team != 0
+	):
+		push_error("Smoke 7m-ready peel: flags must still forward to MatchPlayState")
+		get_tree().quit(1)
+		return
+	match_node._clear_seven_m_ready()
+	if match_node.play_state.seven_m_live or match_node._seven_m_live:
+		push_error("Smoke 7m-ready peel: thin clear must still clear MatchPlayState")
+		get_tree().quit(1)
+		return
+	# Stall tick via thin MC delegate — same 5 s limit → goal throw.
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	var peel_seven_taker: Player = match_node._first_outfield(match_node._home_players)
+	if peel_seven_taker == null:
+		push_error("Smoke 7m-ready peel: need Home outfield taker")
+		get_tree().quit(1)
+		return
+	match_node._give_ball_to(peel_seven_taker)
+	match_node.rules.on_pickup(peel_seven_taker)
+	match_node._set_controlled(peel_seven_taker)
+	match_node._seven_m_live = true
+	match_node._seven_m_timer = HandballRules.SEVEN_M_READY_LIMIT_S - 0.05
+	match_node._seven_m_award_team = 0
+	match_node.match_state = MatchController.MatchState.LIVE
+	var peel_seven_codes: Array = []
+	var peel_seven_cb := func(code: String, _msg: String, _award: int, _spot: Vector3) -> void:
+		peel_seven_codes.append(code)
+	match_node.rules.rule_violation.connect(peel_seven_cb)
+	for _i in range(6):
+		match_node._tick_seven_m_ready(0.05)
+		if not peel_seven_codes.is_empty():
+			break
+	match_node.rules.rule_violation.disconnect(peel_seven_cb)
+	if not ("goal_throw" in peel_seven_codes):
+		push_error("Smoke 7m-ready peel: stall tick must still award goal throw")
+		get_tree().quit(1)
+		return
+	var seven_stall_ok := true
+	await get_tree().create_timer(MatchController.RESTART_FREEZE + 0.35).timeout
+	# Charging pauses expiry (timer still advances) — same as prior MC math.
+	_smoke_prepare_live(match_node, ball)
+	match_node._give_ball_to(peel_seven_taker)
+	match_node.rules.on_pickup(peel_seven_taker)
+	match_node._seven_m_live = true
+	match_node._seven_m_timer = HandballRules.SEVEN_M_READY_LIMIT_S + 0.2
+	match_node._seven_m_award_team = 0
+	match_node.match_state = MatchController.MatchState.LIVE
+	match_node._charging = true
+	var peel_charge_codes: Array = []
+	var peel_charge_cb := func(code: String, _msg: String, _award: int, _spot: Vector3) -> void:
+		peel_charge_codes.append(code)
+	match_node.rules.rule_violation.connect(peel_charge_cb)
+	match_node._tick_seven_m_ready(0.05)
+	match_node.rules.rule_violation.disconnect(peel_charge_cb)
+	match_node._charging = false
+	if not peel_charge_codes.is_empty() or not match_node._seven_m_live:
+		push_error("Smoke 7m-ready peel: charging must still pause 7 m expiry")
+		get_tree().quit(1)
+		return
+	var charge_pause_ok := true
+	match_node._clear_seven_m_ready()
+	# Prior peels remain owned separately.
+	var prior_kickoff_ok := (
+		match_node.kickoff_placement != null
+		and match_node.kickoff_placement is KickoffPlacement
+	)
+	var prior_restart2_ok := match_node.restart != null and match_node.restart is RestartOrchestration
+	var prior_ruleset_ok := ResourceLoader.exists("res://scripts/rules/competition_ruleset.gd")
+	var prior_book_ok := match_node.play_state != null and match_node.play_state is MatchPlayState
+	if not prior_kickoff_ok or not prior_restart2_ok or not prior_ruleset_ok or not prior_book_ok:
+		push_error("Smoke 7m-ready peel: prior Kickoff / Restart / Ruleset / MatchPlayState peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke SevenMeterReady OK stall=",
+		seven_stall_ok,
+		" charge_pause=",
+		charge_pause_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

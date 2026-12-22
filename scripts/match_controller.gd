@@ -28,6 +28,7 @@ class_name MatchController
 ## Shoot cam: ShootCamPresentation stays separate (R5.4) — handoff only, do not merge.
 ## Roster: RosterFactory owns sandbox 7+3 spawn / names / definitions (Arch §9 / R4.10 peel).
 ## Kickoff: KickoffPlacement owns kickoff shape + overlap resolve (Arch §3 / R4.1 peel).
+## 7 m ready: SevenMeterReady owns stall tick + clear (Arch §14 / R3.11 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -153,6 +154,8 @@ var match_camera: MatchCameraPresentation
 var roster_factory: RosterFactory
 ## Kickoff shape + overlap resolve (Arch §3 / R4.1 peel) — Formations still own slots.
 var kickoff_placement: KickoffPlacement
+## 7 m ready-window stall tick (Arch §14 / R3.11 peel) — flags stay on MatchPlayState.
+var seven_meter_ready: SevenMeterReady
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -439,6 +442,7 @@ func _init() -> void:
 	match_camera = MatchCameraPresentation.new()
 	roster_factory = RosterFactory.new()
 	kickoff_placement = KickoffPlacement.new()
+	seven_meter_ready = SevenMeterReady.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -499,6 +503,8 @@ func _ready() -> void:
 		roster_factory = RosterFactory.new()
 	if kickoff_placement == null:
 		kickoff_placement = KickoffPlacement.new()
+	if seven_meter_ready == null:
+		seven_meter_ready = SevenMeterReady.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -529,6 +535,7 @@ func _ready() -> void:
 	soft_lock_guards.bind(self)
 	shape_tactics.bind(self)
 	restart.bind(self)
+	seven_meter_ready.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -1842,12 +1849,12 @@ func _end_exclusion(player: Player) -> void:
 	print("EXCLUSION ended: %s returns" % player.name)
 
 
+## Thin delegate — 7 m ready clear ownership lives on SevenMeterReady.
 func _clear_seven_m_ready() -> void:
-	if play_state:
-		play_state.clear_seven_m_ready()
-	else:
-		_seven_m_live = false
-		_seven_m_timer = 0.0
+	if seven_meter_ready == null:
+		seven_meter_ready = SevenMeterReady.new()
+		seven_meter_ready.bind(self)
+	seven_meter_ready.clear()
 
 
 ## R3.1: thin delegates — WallCue lives on MatchRulesOwnership.
@@ -1892,38 +1899,12 @@ func _tick_wall_cue() -> void:
 	)
 
 
-## Wave 4 / R3.11: approx ready limit on 7 m — stall → goal throw to defense.
+## Thin delegate — 7 m ready stall tick ownership lives on SevenMeterReady.
 func _tick_seven_m_ready(delta: float) -> void:
-	if not _seven_m_live or match_state != MatchState.LIVE:
-		return
-	_seven_m_timer += delta
-	# Shot / pass / lost ball clears the window.
-	if ball == null or ball.carrier == null or ball.carrier.team_id != _seven_m_award_team:
-		_clear_seven_m_ready()
-		return
-	if _charging:
-		return
-	var seven_limit := (
-		competition_ruleset.seven_m_ready_limit_s
-		if competition_ruleset
-		else HandballRules.SEVEN_M_READY_LIMIT_S
-	)
-	if _seven_m_timer < seven_limit:
-		return
-	_clear_seven_m_ready()
-	var defend := 1 - _seven_m_award_team
-	var spot := Vector3(0.0, 0.0, -16.8 if defend == 0 else 16.8)
-	# Clear contact-foul warrants so the restart isn't treated as a personal foul.
-	rules.last_fouler = null
-	rules.last_foul_warrants_exclusion = false
-	rules.last_foul_warrants_red = false
-	rules.last_foul_kind = ""
-	rules.rule_violation.emit(
-		"goal_throw",
-		"7 m — time expired",
-		defend,
-		spot
-	)
+	if seven_meter_ready == null:
+		seven_meter_ready = SevenMeterReady.new()
+		seven_meter_ready.bind(self)
+	seven_meter_ready.tick(delta)
 
 
 func _update_rules_hud() -> void:
