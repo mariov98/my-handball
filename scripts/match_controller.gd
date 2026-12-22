@@ -26,6 +26,7 @@ class_name MatchController
 ## Help / remap: HelpRemapOverlay owns Esc/F1 help + remaps (Arch / R7.1 / R9.3 peel).
 ## Match cam: MatchCameraPresentation owns elevated 3/4 / nudge / spectacle toggle (R5.1–R5.3 / R9.3 peel).
 ## Shoot cam: ShootCamPresentation stays separate (R5.4) — handoff only, do not merge.
+## Roster: RosterFactory owns sandbox 7+3 spawn / names / definitions (Arch §9 / R4.10 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -147,6 +148,8 @@ var arena_scoreboard: ArenaScoreboardPresentation
 var help_remap: HelpRemapOverlay
 ## Elevated match-camera presentation (R5.1–R5.3 / R9.3 peel) — separate from ShootCamPresentation.
 var match_camera: MatchCameraPresentation
+## Sandbox 7+3 roster spawn (Arch §9 / R4.10 peel) — PlayerRegistry still collects after spawn.
+var roster_factory: RosterFactory
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -431,6 +434,7 @@ func _init() -> void:
 	arena_scoreboard = ArenaScoreboardPresentation.new()
 	help_remap = HelpRemapOverlay.new()
 	match_camera = MatchCameraPresentation.new()
+	roster_factory = RosterFactory.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -487,6 +491,8 @@ func _ready() -> void:
 		help_remap = HelpRemapOverlay.new()
 	if match_camera == null:
 		match_camera = MatchCameraPresentation.new()
+	if roster_factory == null:
+		roster_factory = RosterFactory.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -616,91 +622,26 @@ func _setup_match_audio() -> void:
 	add_child(_match_audio)
 
 
+## Thin delegate — sandbox 7+3 spawn ownership lives on RosterFactory.
 func _spawn_roster() -> void:
+	if roster_factory == null:
+		roster_factory = RosterFactory.new()
 	if player_scene == null:
 		player_scene = load("res://scenes/actors/player.tscn") as PackedScene
-	# Home attacks +Z. Full 7 on court + bench: 2 outfield + 1 reserve GK (§10 / R4.10).
-	# Spawn mirrors kickoff feel: Home offense pre-mid; Away defense on own 6 m wall.
-	var home_color := MetaMode.kit_tint_for_team(0)
-	var away_color := MetaMode.kit_tint_for_team(1)
-	var home_spots: Array = [
-		{"pos": Vector3(0, 0, -17.5), "yaw": 0.0, "gk": true, "idx": 0},
-		{"pos": Vector3(-6.8, 0, -5.8), "yaw": 0.0, "gk": false, "idx": 1}, # LW
-		{"pos": Vector3(-3.6, 0, -4.2), "yaw": 0.0, "gk": false, "idx": 2}, # LB
-		{"pos": Vector3(0.0, 0, -3.4), "yaw": 0.0, "gk": false, "idx": 3}, # CB
-		{"pos": Vector3(3.6, 0, -4.2), "yaw": 0.0, "gk": false, "idx": 4}, # RB
-		{"pos": Vector3(6.8, 0, -5.8), "yaw": 0.0, "gk": false, "idx": 5}, # RW
-		{"pos": Vector3(0.0, 0, -6.6), "yaw": 0.0, "gk": false, "idx": 6}, # Pivot
-		{"pos": Court.bench_marker(0, 0), "yaw": 0.0, "gk": false, "idx": 7, "bench": true, "slot": 0},
-		{"pos": Court.bench_marker(0, 1), "yaw": 0.0, "gk": false, "idx": 8, "bench": true, "slot": 1},
-		{"pos": Court.bench_marker(0, 2), "yaw": 0.0, "gk": true, "idx": 9, "bench": true, "slot": 2},
-	]
-	# Away default spawn = defensive wall just outside own 6 m (z≈+12.4).
-	# Lanes match Formations absolute X (LW negative, RW positive).
-	var away_spots: Array = [
-		{"pos": Vector3(0, 0, 17.5), "yaw": PI, "gk": true, "idx": 0},
-		{"pos": Vector3(-6.2, 0, 12.4), "yaw": PI, "gk": false, "idx": 1}, # LW
-		{"pos": Vector3(-3.6, 0, 12.4), "yaw": PI, "gk": false, "idx": 2}, # LB
-		{"pos": Vector3(-1.1, 0, 12.4), "yaw": PI, "gk": false, "idx": 3}, # CB
-		{"pos": Vector3(3.6, 0, 12.4), "yaw": PI, "gk": false, "idx": 4}, # RB
-		{"pos": Vector3(6.2, 0, 12.4), "yaw": PI, "gk": false, "idx": 5}, # RW
-		{"pos": Vector3(1.1, 0, 12.4), "yaw": PI, "gk": false, "idx": 6}, # Pivot
-		{"pos": Court.bench_marker(1, 0), "yaw": PI, "gk": false, "idx": 7, "bench": true, "slot": 0},
-		{"pos": Court.bench_marker(1, 1), "yaw": PI, "gk": false, "idx": 8, "bench": true, "slot": 1},
-		{"pos": Court.bench_marker(1, 2), "yaw": PI, "gk": true, "idx": 9, "bench": true, "slot": 2},
-	]
-	for spot in home_spots:
-		_spawn_player(_home_root, 0, home_color, spot)
-	for spot in away_spots:
-		_spawn_player(_away_root, 1, away_color, spot)
+	roster_factory.spawn_sandbox(_home_root, _away_root, player_scene)
 
 
 func _spawn_player(parent: Node, team_id: int, color: Color, spot: Dictionary) -> void:
-	var p := player_scene.instantiate() as Player
-	p.team_id = team_id
-	p.is_goalkeeper = spot["gk"]
-	p.player_index = spot["idx"]
-	p.on_bench = bool(spot.get("bench", false))
-	p.bench_slot = int(spot.get("slot", maxi(0, int(spot["idx"]) - 7)))
-	p.body_color = color.darkened(0.15) if spot["gk"] else color
-	p.roster_name = _sandbox_roster_name(team_id, int(spot["idx"]), bool(spot["gk"]))
-	# Arch §9: static definition Resource vs live runtime on the node.
-	p.definition = PlayerDefinition.sandbox_for(
-		team_id, int(spot["idx"]), bool(spot["gk"]), p.roster_name
-	)
-	var kind := "GK" if spot["gk"] else ("BN" if p.on_bench else "OF")
-	p.name = "%s_%s%d" % [
-		"Home" if team_id == 0 else "Away",
-		kind,
-		spot["idx"] + 1
-	]
-	parent.add_child(p)
-	p.global_position = spot["pos"]
-	p.rotation.y = spot["yaw"]
-	p.start_position = spot["pos"]
-	p.start_yaw = spot["yaw"]
-	if p.on_bench:
-		p.rotation.y = Court.bench_yaw(team_id)
-		p.start_yaw = p.rotation.y
-		p.ai_enabled = false
-		p.visible = true
+	if roster_factory == null:
+		roster_factory = RosterFactory.new()
+	if player_scene == null:
+		player_scene = load("res://scenes/actors/player.tscn") as PackedScene
+	roster_factory.spawn_player(parent, team_id, color, spot, player_scene)
 
 
-## Sandbox first names by roster slot (indicator uses these when present).
+## Sandbox first names by roster slot — forwarded to RosterFactory.
 func _sandbox_roster_name(team_id: int, idx: int, is_gk: bool) -> String:
-	var home := [
-		"Ramos", "Nunes", "Costa", "Silva", "Martins", "Almeida", "Pinto",
-		"Rocha", "Teixeira", "Sousa"
-	]
-	var away := [
-		"Keller", "Brandt", "Hoffmann", "Weber", "Schulz", "Wagner", "Becker",
-		"Klein", "Richter", "Neumann"
-	]
-	var pool: Array = home if team_id == 0 else away
-	var i := clampi(idx, 0, pool.size() - 1)
-	if is_gk and idx == 0:
-		return str(pool[0])
-	return str(pool[i])
+	return RosterFactory.sandbox_name(team_id, idx, is_gk)
 
 
 func _configure_ai() -> void:
