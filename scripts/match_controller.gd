@@ -27,6 +27,7 @@ class_name MatchController
 ## Match cam: MatchCameraPresentation owns elevated 3/4 / nudge / spectacle toggle (R5.1–R5.3 / R9.3 peel).
 ## Shoot cam: ShootCamPresentation stays separate (R5.4) — handoff only, do not merge.
 ## Roster: RosterFactory owns sandbox 7+3 spawn / names / definitions (Arch §9 / R4.10 peel).
+## Kickoff: KickoffPlacement owns kickoff shape + overlap resolve (Arch §3 / R4.1 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -150,6 +151,8 @@ var help_remap: HelpRemapOverlay
 var match_camera: MatchCameraPresentation
 ## Sandbox 7+3 roster spawn (Arch §9 / R4.10 peel) — PlayerRegistry still collects after spawn.
 var roster_factory: RosterFactory
+## Kickoff shape + overlap resolve (Arch §3 / R4.1 peel) — Formations still own slots.
+var kickoff_placement: KickoffPlacement
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -435,6 +438,7 @@ func _init() -> void:
 	help_remap = HelpRemapOverlay.new()
 	match_camera = MatchCameraPresentation.new()
 	roster_factory = RosterFactory.new()
+	kickoff_placement = KickoffPlacement.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -493,6 +497,8 @@ func _ready() -> void:
 		match_camera = MatchCameraPresentation.new()
 	if roster_factory == null:
 		roster_factory = RosterFactory.new()
+	if kickoff_placement == null:
+		kickoff_placement = KickoffPlacement.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -2066,65 +2072,18 @@ func _run_kickoff(kickoff_team_id: int, reason: String = "Kickoff") -> void:
 	_update_rules_hud()
 
 
+## Thin delegate — kickoff shape ownership lives on KickoffPlacement.
 func _place_kickoff_shape(kickoff_team_id: int) -> void:
-	for p in _all_players():
-		var slot := Formations.kickoff_slot(p, kickoff_team_id)
-		p.global_position = slot
-		p.rotation.y = 0.0 if p.team_id == 0 else PI
-		p.velocity = Vector3.ZERO
-		p.set_seven_meter_lock(false)
-	_resolve_player_overlaps()
+	if kickoff_placement == null:
+		kickoff_placement = KickoffPlacement.new()
+	kickoff_placement.place_kickoff_shape(_all_players(), kickoff_team_id)
 
 
-## Nudge CharacterBody capsules apart after teleport placement (set piece / kickoff).
-## Prefer keeping `anchor` (taker) near their intended spot when possible.
+## Thin delegate — overlap resolve ownership lives on KickoffPlacement.
 func _resolve_player_overlaps(anchor: Player = null) -> void:
-	var players := _all_players()
-	# Slightly above 2 * capsule radius so shapes clear without sticky lock.
-	var min_sep := Player.BODY_RADIUS * 2.0 + 0.08
-	for _pass in range(5):
-		var moved := false
-		for i in players.size():
-			for j in range(i + 1, players.size()):
-				var a: Player = players[i]
-				var b: Player = players[j]
-				if a == null or b == null:
-					continue
-				# Bench / exclusion sit on the sideline — don't shove them onto court.
-				if a.on_bench or b.on_bench or a.excluded or b.excluded:
-					continue
-				var delta := Vector3(
-					b.global_position.x - a.global_position.x,
-					0.0,
-					b.global_position.z - a.global_position.z
-				)
-				var dist := delta.length()
-				if dist >= min_sep:
-					continue
-				var dir := delta
-				if dist < 0.001:
-					dir = Vector3(1.0, 0.0, 0.0)
-					dist = 0.001
-				else:
-					dir /= dist
-				var push := (min_sep - dist) * 0.5
-				var shift := dir * push
-				if a == anchor:
-					b.global_position += shift * 2.0
-				elif b == anchor:
-					a.global_position -= shift * 2.0
-				else:
-					a.global_position -= shift
-					b.global_position += shift
-				a.global_position.y = 0.0
-				b.global_position.y = 0.0
-				a.global_position = Court.clamp_to_court_xz(a.global_position, 0.9)
-				b.global_position = Court.clamp_to_court_xz(b.global_position, 0.9)
-				a.velocity = Vector3.ZERO
-				b.velocity = Vector3.ZERO
-				moved = true
-		if not moved:
-			break
+	if kickoff_placement == null:
+		kickoff_placement = KickoffPlacement.new()
+	kickoff_placement.resolve_player_overlaps(_all_players(), anchor)
 
 
 func _reset_players_and_ball() -> void:

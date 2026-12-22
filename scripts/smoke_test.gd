@@ -9120,6 +9120,90 @@ func _ready() -> void:
 		" names=true definitions=true prior_peels=true"
 	)
 
+	# --- KickoffPlacement (Arch §3 / Phase 4 / R4.1 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/simulation/kickoff_placement.gd"):
+		push_error("Smoke kickoff peel: missing scripts/simulation/kickoff_placement.gd")
+		get_tree().quit(1)
+		return
+	if match_node.kickoff_placement == null or not (match_node.kickoff_placement is KickoffPlacement):
+		push_error("Smoke kickoff peel: MatchController must own KickoffPlacement")
+		get_tree().quit(1)
+		return
+	# Kickoff shape via thin MC delegate still uses Formations slots.
+	match_node._place_kickoff_shape(0)
+	var peel_home_atk_ok := true
+	var peel_away_def_ok := true
+	var peel_def_line_z := Court.HALF_LENGTH - Formations.DEFENSE_LINE_M
+	for p in match_node._home_players:
+		if p.is_goalkeeper or p.on_bench:
+			continue
+		if p.global_position.z >= -0.05 or p.global_position.z < -10.0:
+			peel_home_atk_ok = false
+	for p in match_node._away_players:
+		if p.is_goalkeeper or p.on_bench:
+			continue
+		if absf(p.global_position.z - peel_def_line_z) > 1.25:
+			peel_away_def_ok = false
+		if Court.in_goal_area(p.global_position, 1):
+			peel_away_def_ok = false
+	if not peel_home_atk_ok or not peel_away_def_ok:
+		push_error("Smoke kickoff peel: Home kickoff must stay pre-mid; Away on own 6 m wall")
+		get_tree().quit(1)
+		return
+	# Overlap resolve via thin MC delegate — same min separation as prior MC math.
+	var peel_lw: Player = null
+	var peel_cb: Player = null
+	var peel_rw: Player = null
+	for p in match_node._home_players:
+		if p.on_bench or p.is_goalkeeper:
+			continue
+		if peel_lw == null:
+			peel_lw = p
+		elif peel_cb == null:
+			peel_cb = p
+		elif peel_rw == null:
+			peel_rw = p
+			break
+	if peel_lw == null or peel_cb == null or peel_rw == null:
+		push_error("Smoke kickoff peel: need three Home outfield players for overlap")
+		get_tree().quit(1)
+		return
+	_smoke_park_unused_outfield(match_node, [peel_lw, peel_cb, peel_rw])
+	peel_lw.global_position = Vector3(0.0, 0.0, 0.0)
+	peel_rw.global_position = Vector3(0.05, 0.0, 0.02)
+	peel_cb.global_position = Vector3(-0.02, 0.0, -0.04)
+	match_node._resolve_player_overlaps(peel_lw)
+	var peel_stack_min := INF
+	var peel_stacked: Array[Player] = [peel_lw, peel_rw, peel_cb]
+	for i in peel_stacked.size():
+		for j in range(i + 1, peel_stacked.size()):
+			peel_stack_min = minf(
+				peel_stack_min,
+				peel_stacked[i].global_position.distance_to(peel_stacked[j].global_position)
+			)
+	if peel_stack_min < Player.BODY_RADIUS * 2.0:
+		push_error("Smoke kickoff peel: stacked players should still be nudged apart")
+		get_tree().quit(1)
+		return
+	var kickoff_shape_ok := true
+	var overlap_ok := true
+	# Prior peels remain owned separately.
+	var prior_roster_ok := match_node.roster_factory != null and match_node.roster_factory is RosterFactory
+	var prior_restart_ok := match_node.restart != null and match_node.restart is RestartOrchestration
+	var prior_setpiece_ok := ResourceLoader.exists("res://scripts/rules/set_piece_restart.gd")
+	var prior_form_ok := ResourceLoader.exists("res://scripts/tactics/formations.gd")
+	if not prior_roster_ok or not prior_restart_ok or not prior_setpiece_ok or not prior_form_ok:
+		push_error("Smoke kickoff peel: prior Roster / Restart / SetPiece / Formations peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke KickoffPlacement OK kickoff_shape=",
+		kickoff_shape_ok,
+		" overlap=",
+		overlap_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
