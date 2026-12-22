@@ -6,7 +6,8 @@ class_name HelpRemapOverlay
 ## text, and remapping input handling. Reuses InputSettings remap APIs
 ## (user://input_remap.cfg load/save). CanvasLayer / HelpOverlay nodes stay on
 ## HUD. MatchController thin-delegates Esc/F1 open/close and parks physics while
-## open. Meta side effects (hotseat, kit, training, menu) call back into host.
+## open. Meta side effects (hotseat, kit, training, menu) call thin MC delegates
+## (MatchMetaSideEffects owns apply).
 ## Zero feel / zero binding change. Team control stays. No interrupt FSM rewrite.
 
 ## Soft overlay open — do not pause the tree (keeps clock/smoke stable).

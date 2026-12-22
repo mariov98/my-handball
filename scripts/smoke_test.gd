@@ -9302,6 +9302,102 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# --- MatchMetaSideEffects (R7.1 / §10.1 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/match_meta_side_effects.gd"):
+		push_error("Smoke meta peel: missing scripts/gameplay/match_meta_side_effects.gd")
+		get_tree().quit(1)
+		return
+	if match_node.match_meta == null or not (match_node.match_meta is MatchMetaSideEffects):
+		push_error("Smoke meta peel: MatchController must own MatchMetaSideEffects")
+		get_tree().quit(1)
+		return
+	# Kit pack cycle via thin MC delegate — Home shirt tint still changes.
+	MetaMode.kit_variant = 0
+	match_node._apply_kit_variants()
+	await get_tree().process_frame
+	var meta_home: Player = match_node._first_outfield(match_node._home_players)
+	if meta_home == null or not meta_home.uses_skinned_visual() or meta_home.skinned_visual() == null:
+		push_error("Smoke meta peel: need Home outfield skinned kit")
+		get_tree().quit(1)
+		return
+	var meta_kit_before := meta_home.skinned_visual().shirt_albedo()
+	MetaMode.kit_variant = 1
+	match_node._apply_kit_variants()
+	await get_tree().process_frame
+	var meta_kit_after := meta_home.skinned_visual().shirt_albedo()
+	if meta_kit_before.is_equal_approx(meta_kit_after):
+		push_error("Smoke meta peel: kit pack cycle must still retint Home shirt")
+		get_tree().quit(1)
+		return
+	var meta_kit_ok := true
+	MetaMode.kit_variant = 0
+	match_node._apply_kit_variants()
+	await get_tree().process_frame
+	# Hotseat: Away P2, Home stays P1; clear drops P2.
+	_smoke_prepare_live(match_node, ball)
+	if meta_home:
+		match_node._set_controlled(meta_home)
+	MetaMode.hotseat_enabled = true
+	match_node._ensure_away_hotseat()
+	await get_tree().physics_frame
+	var meta_away: Player = match_node.away_controlled_player
+	if meta_away == null or meta_away.human_pad != 2:
+		push_error("Smoke meta peel: hotseat Away must still get P2")
+		get_tree().quit(1)
+		return
+	if meta_home == null or meta_home.human_pad != 1:
+		push_error("Smoke meta peel: hotseat must keep Home as P1")
+		get_tree().quit(1)
+		return
+	var meta_hotseat_ok := true
+	MetaMode.hotseat_enabled = false
+	match_node._clear_away_hotseat()
+	await get_tree().physics_frame
+	if match_node.away_controlled_player != null or meta_away.human_pad != 0:
+		push_error("Smoke meta peel: clearing hotseat must drop Away P2")
+		get_tree().quit(1)
+		return
+	# Training drill: same CB vs GK spots / Home shooter control.
+	match_node._start_training_drill()
+	if MetaMode.play_mode != MetaMode.PlayMode.TRAINING:
+		push_error("Smoke meta peel: training mode must still start")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player == null or match_node.controlled_player.is_goalkeeper:
+		push_error("Smoke meta peel: training must still control an outfield shooter")
+		get_tree().quit(1)
+		return
+	if match_node.ball.carrier != match_node.controlled_player:
+		push_error("Smoke meta peel: training shooter must still have the ball")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player.global_position.distance_to(Vector3(0.0, 0.0, 8.0)) > 0.35:
+		push_error("Smoke meta peel: training shooter spot must stay (0, 0, 8)")
+		get_tree().quit(1)
+		return
+	var meta_training_ok := true
+	MetaMode.play_mode = MetaMode.PlayMode.FRIENDLY
+	# Prior peels remain owned separately.
+	var prior_seven_ok := (
+		match_node.seven_meter_ready != null
+		and match_node.seven_meter_ready is SevenMeterReady
+	)
+	var prior_help_meta_ok := match_node.help_remap != null and match_node.help_remap is HelpRemapOverlay
+	var prior_roster_meta_ok := match_node.roster_factory != null and match_node.roster_factory is RosterFactory
+	if not prior_seven_ok or not prior_help_meta_ok or not prior_roster_meta_ok:
+		push_error("Smoke meta peel: prior SevenMeterReady / HelpRemap / Roster peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke MatchMetaSideEffects OK kit=",
+		meta_kit_ok,
+		" hotseat=",
+		meta_hotseat_ok,
+		" training=",
+		meta_training_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

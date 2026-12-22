@@ -29,6 +29,7 @@ class_name MatchController
 ## Roster: RosterFactory owns sandbox 7+3 spawn / names / definitions (Arch §9 / R4.10 peel).
 ## Kickoff: KickoffPlacement owns kickoff shape + overlap resolve (Arch §3 / R4.1 peel).
 ## 7 m ready: SevenMeterReady owns stall tick + clear (Arch §14 / R3.11 peel).
+## Meta: MatchMetaSideEffects owns hotseat P2 apply, kit retint, training drill (R7.1 / §10.1 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -156,6 +157,8 @@ var roster_factory: RosterFactory
 var kickoff_placement: KickoffPlacement
 ## 7 m ready-window stall tick (Arch §14 / R3.11 peel) — flags stay on MatchPlayState.
 var seven_meter_ready: SevenMeterReady
+## Hotseat P2 / kit pack / training drill (R7.1 / §10.1 peel) — MetaMode still owns flags.
+var match_meta: MatchMetaSideEffects
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -443,6 +446,7 @@ func _init() -> void:
 	roster_factory = RosterFactory.new()
 	kickoff_placement = KickoffPlacement.new()
 	seven_meter_ready = SevenMeterReady.new()
+	match_meta = MatchMetaSideEffects.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -505,6 +509,8 @@ func _ready() -> void:
 		kickoff_placement = KickoffPlacement.new()
 	if seven_meter_ready == null:
 		seven_meter_ready = SevenMeterReady.new()
+	if match_meta == null:
+		match_meta = MatchMetaSideEffects.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -536,6 +542,7 @@ func _ready() -> void:
 	shape_tactics.bind(self)
 	restart.bind(self)
 	seven_meter_ready.bind(self)
+	match_meta.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -2168,95 +2175,31 @@ func _handle_help_input(event: InputEvent) -> void:
 	help_remap.handle_input(event)
 
 
+func _ensure_match_meta() -> void:
+	if match_meta == null:
+		match_meta = MatchMetaSideEffects.new()
+	match_meta.bind(self)
+
+
+## Thin delegate — kit-pack retint ownership lives on MatchMetaSideEffects.
 func _apply_kit_variants() -> void:
-	var home_c := MetaMode.kit_tint_for_team(0)
-	var away_c := MetaMode.kit_tint_for_team(1)
-	for p in _home_players:
-		p.body_color = home_c.darkened(0.15) if p.is_goalkeeper else home_c
-		if p.has_method("refresh_kit_appearance"):
-			p.refresh_kit_appearance()
-		elif p._body_mat:
-			p._body_mat.albedo_color = p.body_color
-	for p in _away_players:
-		p.body_color = away_c.darkened(0.15) if p.is_goalkeeper else away_c
-		if p.has_method("refresh_kit_appearance"):
-			p.refresh_kit_appearance()
-		elif p._body_mat:
-			p._body_mat.albedo_color = p.body_color
+	_ensure_match_meta()
+	match_meta.apply_kit_variants()
 
 
+## Thin delegate — Away P2 hotseat apply ownership lives on MatchMetaSideEffects.
 func _ensure_away_hotseat() -> void:
-	# Local 2P: Away carrier / CB becomes human-controlled (no online).
-	# Clear previous P2 indicator if switching pick.
-	if away_controlled_player and away_controlled_player.has_method("set_human_pad"):
-		if away_controlled_player.human_pad == 2:
-			away_controlled_player.set_human_pad(0)
-	var pick := _first_outfield(_away_players)
-	if pick == null and not _away_players.is_empty():
-		pick = _away_players[0]
-	away_controlled_player = pick
-	if away_controlled_player:
-		away_controlled_player.ai_enabled = false
-		away_controlled_player.controlled = false  # Home still owns primary controlled flag
-		if away_controlled_player.has_method("set_human_pad"):
-			away_controlled_player.set_human_pad(2)
+	_ensure_match_meta()
+	match_meta.ensure_away_hotseat()
 
 
+## Thin delegate — Away P2 hotseat clear ownership lives on MatchMetaSideEffects.
 func _clear_away_hotseat() -> void:
-	if away_controlled_player and away_controlled_player.has_method("set_human_pad"):
-		if away_controlled_player.human_pad == 2:
-			away_controlled_player.set_human_pad(0)
-	if away_controlled_player and away_controlled_player != controlled_player:
-		away_controlled_player.ai_enabled = (
-			(not away_controlled_player.excluded)
-			and (not away_controlled_player.on_bench)
-		)
-	away_controlled_player = null
+	_ensure_match_meta()
+	match_meta.clear_away_hotseat()
 
 
-## §10.1 Training: park most players, CB vs opposing GK shoot drill.
+## Thin delegate — training drill ownership lives on MatchMetaSideEffects.
 func _start_training_drill() -> void:
-	MetaMode.play_mode = MetaMode.PlayMode.TRAINING
-	MetaMode.training_shots = 0
-	MetaMode.training_goals = 0
-	MetaMode.save_career()
-	match_state = MatchState.PRE_KICKOFF
-	rules.begin_lockout()
-	_set_players_frozen(true)
-	_clear_possession()
-	var shooter := _home_players[3] if _home_players.size() > 3 else _first_outfield(_home_players)
-	var gk: Player = null
-	for p in _away_players:
-		if p.is_goalkeeper and not p.on_bench:
-			gk = p
-			break
-	for p in _all_players():
-		if p == shooter or p == gk:
-			p.match_frozen = false
-			p.ai_enabled = p == gk
-			continue
-		p.match_frozen = true
-		p.ai_enabled = false
-		if not p.on_bench and not p.excluded:
-			p.global_position = Court.bench_marker(p.team_id, 3 + (p.player_index % 3))
-	if shooter:
-		shooter.global_position = Vector3(0.0, 0.0, 8.0)
-		shooter.rotation.y = 0.0
-		shooter.velocity = Vector3.ZERO
-		_give_ball_to(shooter)
-		_set_controlled(shooter)
-		rules.on_pickup(shooter)
-	if gk:
-		gk.global_position = Vector3(0.0, 0.0, 17.5)
-		gk.rotation.y = PI
-		gk.velocity = Vector3.ZERO
-	_ensure_match_camera()
-	match_camera.set_attack_for_team(0)
-	_refresh_hud()
-	_update_meta_hud()
-	_ensure_match_hud()
-	match_hud.flash_rule("TRAINING — shoot on GK · Esc menu", "shape")
-	rules.end_lockout()
-	_set_players_frozen(false)
-	match_state = MatchState.LIVE
-	print("Training drill started")
+	_ensure_match_meta()
+	match_meta.start_training_drill()
