@@ -31,7 +31,8 @@ class_name MatchController
 ## 7 m ready: SevenMeterReady owns stall tick + clear (Arch §14 / R3.11 peel).
 ## Meta: MatchMetaSideEffects owns hotseat P2 apply, kit retint, training drill (R7.1 / §10.1 peel).
 ## Lifecycle: MatchLifecycleOrchestration owns goal / period / restart / kickoff sequences (Arch §3 / R4.1 peel).
-## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
+## Control apply: ControlApply owns `_set_controlled` pad/highlight/AI/HUD apply + exclusion HUD/AI side effects (Arch / R7.2 peel).
+## Restart / control: RestartOrchestration + ControlHandoff (Arch peel) — ControlHandoff still picks.
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
 enum AimMode { FACE, MOUSE_COURT }
@@ -166,6 +167,8 @@ var match_lifecycle: MatchLifecycleOrchestration
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
 var control_handoff: ControlHandoff
+## Team-control apply + exclusion HUD/AI side effects (Arch / R7.2 peel). ControlHandoff still picks.
+var control_apply: ControlApply
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite — forwarded to MatchHudPresentation (smoke / callers keep names).
@@ -453,6 +456,7 @@ func _init() -> void:
 	match_lifecycle = MatchLifecycleOrchestration.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
+	control_apply = ControlApply.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -521,6 +525,8 @@ func _ready() -> void:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
 		control_handoff = ControlHandoff.new()
+	if control_apply == null:
+		control_apply = ControlApply.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	# Wire Delayed queue into ActionPipeline (auto-enqueue stays off — zero feel).
@@ -550,6 +556,7 @@ func _ready() -> void:
 	seven_meter_ready.bind(self)
 	match_meta.bind(self)
 	match_lifecycle.bind(self)
+	control_apply.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -977,24 +984,11 @@ func _wire_goals() -> void:
 			(goal as GoalArea).goal_scored.connect(_on_goal_scored)
 
 
+## Thin delegate — control apply ownership lives on ControlApply.
+## ControlHandoff (and other pickers) still choose the player; apply does not pick.
 func _set_controlled(player: Player) -> void:
-	if controlled_player:
-		controlled_player.controlled = false
-		if controlled_player.has_method("set_human_pad"):
-			# Keep P2 hotseat pad; only clear the previous P1.
-			if controlled_player.human_pad == 1:
-				controlled_player.set_human_pad(0)
-		if controlled_player.has_method("set_selection_highlight"):
-			controlled_player.set_selection_highlight(false)
-	controlled_player = player
-	controlled_team_id = player.team_id
-	controlled_player.controlled = true
-	if controlled_player.has_method("set_human_pad"):
-		controlled_player.set_human_pad(1)
-	if controlled_player.has_method("set_selection_highlight"):
-		controlled_player.set_selection_highlight(true)
-	_refresh_home_ai()
-	_refresh_controlled_hud()
+	_ensure_control_apply()
+	control_apply.set_controlled(player)
 
 
 func _refresh_controlled_hud() -> void:
@@ -1729,73 +1723,28 @@ func _exclusion_hud_label(player: Player) -> String:
 	return exclusions.hud_label(player)
 
 
-## Phase D: park fouler via ExclusionBookkeeping; MC keeps control / AI / HUD side effects.
+## Thin delegate — exclusion control / AI / HUD side effects live on ControlApply.
 func _begin_exclusion(fouler: Player) -> void:
-	if exclusions == null:
-		exclusions = ExclusionBookkeeping.new()
-	exclusions.duration_seconds = exclusion_seconds
-	if not exclusions.begin(fouler, exclusion_seconds):
-		return
-	if controlled_player == fouler:
-		var fallback := _nearest_outfield(fouler.team_id, fouler.global_position)
-		if fallback == null:
-			fallback = _first_outfield(_on_court_players(fouler.team_id))
-		if fallback:
-			_set_controlled(fallback)
-	_configure_ai()
-	_update_rules_hud()
-	print(
-		"EXCLUSION lite: %s benched for %.0fs"
-		% [fouler.name, exclusion_seconds]
-	)
-	_ensure_match_hud()
-	match_hud.flash_rule("2 min exclusion", "exclusion")
+	_ensure_control_apply()
+	control_apply.begin_exclusion(fouler)
 
 
-## Wave 4 / R3.6: violent head strike → red card (DQ for the match, roster hole).
+## Thin delegate — red-card control / AI / HUD side effects live on ControlApply.
 func _begin_red_card(fouler: Player) -> void:
-	if exclusions == null:
-		exclusions = ExclusionBookkeeping.new()
-	if not exclusions.begin_red(fouler):
-		return
-	if controlled_player == fouler:
-		var fallback := _nearest_outfield(fouler.team_id, fouler.global_position)
-		if fallback == null:
-			fallback = _first_outfield(_on_court_players(fouler.team_id))
-		if fallback:
-			_set_controlled(fallback)
-	_configure_ai()
-	_update_rules_hud()
-	print("RED CARD: %s disqualified (head contact)" % fouler.name)
-	_ensure_match_hud()
-	match_hud.flash_rule("RED — head contact", "red_card")
+	_ensure_control_apply()
+	control_apply.begin_red_card(fouler)
 
 
+## Thin delegate — exclusion return tick side effects live on ControlApply.
 func _tick_exclusions(delta: float) -> void:
-	if exclusions == null:
-		exclusions = ExclusionBookkeeping.new()
-		exclusions.duration_seconds = exclusion_seconds
-	var returned: Array = exclusions.tick(delta, _all_players())
-	if returned.is_empty():
-		return
-	_configure_ai()
-	_refresh_home_ai()
-	_update_rules_hud()
-	for p in returned:
-		if p != null:
-			print("EXCLUSION ended: %s returns" % p.name)
+	_ensure_control_apply()
+	control_apply.tick_exclusions(delta)
 
 
+## Thin delegate — exclusion end side effects live on ControlApply.
 func _end_exclusion(player: Player) -> void:
-	if exclusions == null:
-		exclusions = ExclusionBookkeeping.new()
-		exclusions.duration_seconds = exclusion_seconds
-	if not exclusions.end(player):
-		return
-	_configure_ai()
-	_refresh_home_ai()
-	_update_rules_hud()
-	print("EXCLUSION ended: %s returns" % player.name)
+	_ensure_control_apply()
+	control_apply.end_exclusion(player)
 
 
 ## Thin delegate — 7 m ready clear ownership lives on SevenMeterReady.
@@ -2004,6 +1953,12 @@ func _ensure_match_lifecycle() -> void:
 	if match_lifecycle == null:
 		match_lifecycle = MatchLifecycleOrchestration.new()
 	match_lifecycle.bind(self)
+
+
+func _ensure_control_apply() -> void:
+	if control_apply == null:
+		control_apply = ControlApply.new()
+	control_apply.bind(self)
 
 
 ## Thin delegate — kit-pack retint ownership lives on MatchMetaSideEffects.

@@ -3,7 +3,7 @@ class_name ControlHandoff
 
 ## Team control handoff peeled from MatchController (Arch / CTRL).
 ## Owns auto-ride Home carrier on pickup/catch/gather/restart give-ball, plus
-## Q cycle / R switch-to-best selection helpers.
+## Q cycle / R switch-to-best selection helpers. ControlApply applies the pick.
 ## Preserve hotseat Away P2 human guard — never force Away control on Away possession.
 ## Team-based control stays; do not flip to one-player + tactical-only. Zero feel change.
 
