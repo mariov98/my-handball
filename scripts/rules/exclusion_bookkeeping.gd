@@ -3,7 +3,7 @@ class_name ExclusionBookkeeping
 
 ## Phase D / Wave 4: exclusion park + return + red-card DQ bookkeeping.
 ## Peeled from MatchController (Arch §14) — extract + delegate only; zero feel change.
-## MatchController still owns control switch, AI refresh, and HUD flash side effects.
+## ControlApply owns control switch, AI refresh, and HUD flash side effects via thin MC delegates.
 
 ## Default 2-min exclusion duration (match-clock seconds). MatchController may override per call.
 var duration_seconds: float = 120.0

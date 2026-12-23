@@ -9473,6 +9473,107 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# --- ControlApply (Arch / R7.2 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/control_apply.gd"):
+		push_error("Smoke control-apply peel: missing scripts/gameplay/control_apply.gd")
+		get_tree().quit(1)
+		return
+	if match_node.control_apply == null or not (match_node.control_apply is ControlApply):
+		push_error("Smoke control-apply peel: MatchController must own ControlApply")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	var apply_home: Player = match_node._first_outfield(match_node._home_players)
+	if apply_home == null:
+		push_error("Smoke control-apply peel: Home outfielder required")
+		get_tree().quit(1)
+		return
+	match_node._set_controlled(apply_home)
+	if (
+		match_node.controlled_player != apply_home
+		or not apply_home.controlled
+		or apply_home.human_pad != 1
+		or match_node.controlled_team_id != 0
+	):
+		push_error("Smoke control-apply peel: apply must keep the already-chosen Home player on P1")
+		get_tree().quit(1)
+		return
+	var apply_ok := true
+	# ControlHandoff still picks Q cycle; ControlApply only applies that pick.
+	var handoff_roster := match_node._on_court_players(match_node.controlled_team_id)
+	var handoff_next := ControlHandoff.next_cycle_target(handoff_roster, match_node.controlled_player)
+	if handoff_next == null:
+		push_error("Smoke control-apply peel: ControlHandoff Q cycle must still pick a teammate")
+		get_tree().quit(1)
+		return
+	match_node._cycle_teammate()
+	if match_node.controlled_player != handoff_next:
+		push_error("Smoke control-apply peel: Q cycle must still control the ControlHandoff pick")
+		get_tree().quit(1)
+		return
+	var pick_ok := true
+	# Exclude a teammate who is not controlled — same player stays controlled.
+	var stay_ctrl: Player = match_node.controlled_player
+	var other_home: Player = null
+	for p in match_node._on_court_players(0):
+		if p != null and p != stay_ctrl and not p.is_goalkeeper and not p.excluded:
+			other_home = p
+			break
+	if other_home == null:
+		push_error("Smoke control-apply peel: second Home outfielder required")
+		get_tree().quit(1)
+		return
+	match_node._begin_exclusion(other_home)
+	if not other_home.excluded or match_node.controlled_player != stay_ctrl:
+		push_error("Smoke control-apply peel: excluding a teammate must keep the same controlled player")
+		get_tree().quit(1)
+		return
+	match_node._end_exclusion(other_home)
+	if other_home.excluded:
+		push_error("Smoke control-apply peel: end exclusion must return the teammate")
+		get_tree().quit(1)
+		return
+	# Exclude the controlled player — fallback stays nearest outfield, then first on-court.
+	# Nearest is taken from the parked marker, same as prior MatchController (begin parks first).
+	match_node._set_controlled(apply_home)
+	match_node._begin_exclusion(apply_home)
+	if not apply_home.excluded:
+		push_error("Smoke control-apply peel: excluding the controlled player must park them")
+		get_tree().quit(1)
+		return
+	var expected_fallback: Player = match_node._nearest_outfield(apply_home.team_id, apply_home.global_position)
+	if expected_fallback == null:
+		expected_fallback = match_node._first_outfield(match_node._on_court_players(apply_home.team_id))
+	if expected_fallback != null and match_node.controlled_player != expected_fallback:
+		push_error("Smoke control-apply peel: exclusion fallback must stay nearest/first outfield")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player == null or match_node.controlled_player.team_id != 0:
+		push_error("Smoke control-apply peel: exclusion handoff must stay on Home team control")
+		get_tree().quit(1)
+		return
+	match_node._end_exclusion(apply_home)
+	var excl_ok := true
+	var prior_handoff_ok := match_node.control_handoff != null and match_node.control_handoff is ControlHandoff
+	var prior_life_ok := (
+		match_node.match_lifecycle != null
+		and match_node.match_lifecycle is MatchLifecycleOrchestration
+	)
+	var prior_excl_book_ok := match_node.exclusions != null and match_node.exclusions is ExclusionBookkeeping
+	if not prior_handoff_ok or not prior_life_ok or not prior_excl_book_ok:
+		push_error("Smoke control-apply peel: prior ControlHandoff / Lifecycle / ExclusionBookkeeping peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke ControlApply OK apply=",
+		apply_ok,
+		" pick=",
+		pick_ok,
+		" exclusion=",
+		excl_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

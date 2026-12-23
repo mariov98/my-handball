@@ -5,13 +5,13 @@ class_name MatchLifecycleOrchestration
 ## (Arch §3 / R4.1 / R9.3). RestartOrchestration still owns freeze timing,
 ## taker pose, re-give, 7 m arm, and period kickoff team. KickoffPlacement /
 ## SetPieceRestart still own slots. ControlHandoff still picks Home control;
-## MatchController still applies `_set_controlled`. Zero feel change — same
+## ControlApply still applies `_set_controlled`. Zero feel change — same
 ## GOAL_PAUSE / PERIOD_BREAK / RULE_RESTART / PRE_KICKOFF order, freeze
 ## windows, slow-mo, give-ball, and Home team-control picks as prior
 ## MatchController. Team control stays.
 
 
-## Host is MatchController — scene tree / HUD / camera / `_set_controlled` stay there.
+## Host is MatchController — scene tree / HUD / camera stay there; `_set_controlled` is a thin ControlApply delegate.
 var _host: Node
 
 
