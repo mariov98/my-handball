@@ -3,15 +3,17 @@ class_name MatchLifecycleOrchestration
 
 ## Goal / period / rule-restart / kickoff sequences peeled from MatchController
 ## (Arch §3 / R4.1 / R9.3). RestartOrchestration still owns freeze timing,
-## taker pose, re-give, 7 m arm, and period kickoff team. KickoffPlacement /
-## SetPieceRestart still own slots. ControlHandoff still picks Home control;
-## ControlApply still applies `_set_controlled`. Zero feel change — same
+## taker pose, re-give, 7 m arm, and period kickoff team. FreezeResetApply
+## still applies roster freeze flags + spawn reset via thin MatchController
+## delegates. KickoffPlacement / SetPieceRestart still own slots.
+## ControlHandoff still picks Home control; ControlApply still applies
+## `_set_controlled`. Zero feel change — same
 ## GOAL_PAUSE / PERIOD_BREAK / RULE_RESTART / PRE_KICKOFF order, freeze
 ## windows, slow-mo, give-ball, and Home team-control picks as prior
 ## MatchController. Team control stays.
 
 
-## Host is MatchController — scene tree / HUD / camera stay there; `_set_controlled` is a thin ControlApply delegate.
+## Host is MatchController — scene tree / HUD / camera stay there; `_set_controlled` is a thin ControlApply delegate; `_set_players_frozen` / `_reset_players_and_ball` are thin FreezeResetApply delegates.
 var _host: Node
 
 

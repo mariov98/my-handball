@@ -9574,6 +9574,123 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# --- FreezeResetApply (Arch §3 / R4.1 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/simulation/freeze_reset_apply.gd"):
+		push_error("Smoke freeze-reset peel: missing scripts/simulation/freeze_reset_apply.gd")
+		get_tree().quit(1)
+		return
+	if match_node.freeze_reset_apply == null or not (match_node.freeze_reset_apply is FreezeResetApply):
+		push_error("Smoke freeze-reset peel: MatchController must own FreezeResetApply")
+		get_tree().quit(1)
+		return
+	# Freeze windows stay on RestartOrchestration — this peel must not retune them.
+	if (
+		absf(MatchController.GOAL_PAUSE_DELAY - RestartOrchestration.GOAL_PAUSE_DELAY) > 0.001
+		or absf(MatchController.GOAL_SLOWMO_SCALE - RestartOrchestration.GOAL_SLOWMO_SCALE) > 0.001
+		or absf(MatchController.KICKOFF_FREEZE - RestartOrchestration.KICKOFF_FREEZE) > 0.001
+		or absf(MatchController.RESTART_FREEZE - RestartOrchestration.RESTART_FREEZE) > 0.001
+		or absf(MatchController.PERIOD_BREAK_DELAY - RestartOrchestration.PERIOD_BREAK_DELAY) > 0.001
+	):
+		push_error("Smoke freeze-reset peel: freeze / slow-mo constants must stay on RestartOrchestration")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	var freeze_home: Player = match_node._first_outfield(match_node._home_players)
+	if freeze_home == null:
+		push_error("Smoke freeze-reset peel: Home outfielder required")
+		get_tree().quit(1)
+		return
+	match_node._set_controlled(freeze_home)
+	var stay_ctrl_fr: Player = match_node.controlled_player
+	match_node.charge.begin()
+	freeze_home.velocity = Vector3(2.0, 0.0, 1.0)
+	match_node._set_players_frozen(true)
+	if match_node._charging:
+		push_error("Smoke freeze-reset peel: freeze must still cancel an active shoot charge")
+		get_tree().quit(1)
+		return
+	var frozen_ok := true
+	for p in match_node._home_players:
+		if not p.match_frozen or p.velocity.length() > 0.001:
+			frozen_ok = false
+			break
+	for p in match_node._away_players:
+		if not p.match_frozen or p.velocity.length() > 0.001:
+			frozen_ok = false
+			break
+	if not frozen_ok:
+		push_error("Smoke freeze-reset peel: freeze must stamp match_frozen and zero velocity on both rosters")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player != stay_ctrl_fr or match_node.controlled_player.team_id != 0:
+		push_error("Smoke freeze-reset peel: freeze must keep the same Home controlled player")
+		get_tree().quit(1)
+		return
+	match_node._set_players_frozen(false)
+	var unfrozen_ok := true
+	for p in match_node._all_players():
+		if p.match_frozen:
+			unfrozen_ok = false
+			break
+	if not unfrozen_ok:
+		push_error("Smoke freeze-reset peel: unfreeze must clear match_frozen")
+		get_tree().quit(1)
+		return
+	# Reset still uses Player/Ball reset_to_start — same spawn / bench / DQ placement.
+	freeze_home.global_position = Vector3(3.0, freeze_home.start_position.y, 4.0)
+	ball.global_position = Vector3(1.0, ball.start_position.y, 2.0)
+	match_node._reset_players_and_ball()
+	if freeze_home.global_position.distance_to(freeze_home.start_position) > 0.05:
+		push_error("Smoke freeze-reset peel: reset must still place the Home outfielder on start_position")
+		get_tree().quit(1)
+		return
+	if ball.global_position.distance_to(ball.start_position) > 0.05:
+		push_error("Smoke freeze-reset peel: reset must still place the ball on start_position")
+		get_tree().quit(1)
+		return
+	if ball.carrier != null:
+		push_error("Smoke freeze-reset peel: reset must still clear ball carrier")
+		get_tree().quit(1)
+		return
+	var spawn_reset_ok := true
+	# Kickoff still sequences freeze apply then spawn reset then kickoff shape.
+	await match_node._run_kickoff(0, "FreezeReset peel kickoff")
+	if match_node.match_state != MatchController.MatchState.LIVE:
+		push_error("Smoke freeze-reset peel: kickoff must still resume LIVE")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player == null or match_node.controlled_player.team_id != 0:
+		push_error("Smoke freeze-reset peel: kickoff must still control Home")
+		get_tree().quit(1)
+		return
+	if ball.carrier == null or not ball.carrier.has_ball:
+		push_error("Smoke freeze-reset peel: kickoff must still leave a carrier")
+		get_tree().quit(1)
+		return
+	var kickoff_apply_ok := true
+	var prior_restart_fr_ok := match_node.restart != null and match_node.restart is RestartOrchestration
+	var prior_life_fr_ok := (
+		match_node.match_lifecycle != null
+		and match_node.match_lifecycle is MatchLifecycleOrchestration
+	)
+	var prior_apply_fr_ok := match_node.control_apply != null and match_node.control_apply is ControlApply
+	var prior_help_fr_ok := match_node.help_remap != null and match_node.help_remap is HelpRemapOverlay
+	if not prior_restart_fr_ok or not prior_life_fr_ok or not prior_apply_fr_ok or not prior_help_fr_ok:
+		push_error("Smoke freeze-reset peel: prior Restart / Lifecycle / ControlApply / HelpRemap peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke FreezeResetApply OK freeze=",
+		frozen_ok,
+		" unfreeze=",
+		unfrozen_ok,
+		" reset=",
+		spawn_reset_ok,
+		" kickoff=",
+		kickoff_apply_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
