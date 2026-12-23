@@ -9398,6 +9398,81 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# --- MatchLifecycleOrchestration (Arch §3 / R4.1 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/simulation/match_lifecycle_orchestration.gd"):
+		push_error("Smoke lifecycle peel: missing scripts/simulation/match_lifecycle_orchestration.gd")
+		get_tree().quit(1)
+		return
+	if match_node.match_lifecycle == null or not (match_node.match_lifecycle is MatchLifecycleOrchestration):
+		push_error("Smoke lifecycle peel: MatchController must own MatchLifecycleOrchestration")
+		get_tree().quit(1)
+		return
+	# Freeze windows stay on RestartOrchestration — MC forwards must still match.
+	if (
+		absf(MatchController.GOAL_PAUSE_DELAY - RestartOrchestration.GOAL_PAUSE_DELAY) > 0.001
+		or absf(MatchController.GOAL_SLOWMO_SCALE - RestartOrchestration.GOAL_SLOWMO_SCALE) > 0.001
+		or absf(MatchController.KICKOFF_FREEZE - RestartOrchestration.KICKOFF_FREEZE) > 0.001
+		or absf(MatchController.RESTART_FREEZE - RestartOrchestration.RESTART_FREEZE) > 0.001
+		or absf(MatchController.PERIOD_BREAK_DELAY - RestartOrchestration.PERIOD_BREAK_DELAY) > 0.001
+	):
+		push_error("Smoke lifecycle peel: freeze / slow-mo constants must stay on RestartOrchestration")
+		get_tree().quit(1)
+		return
+	var freeze_ok := true
+	# Kickoff via thin MC delegate — LIVE + Home control + carrier.
+	_smoke_prepare_live(match_node, ball)
+	await match_node._run_kickoff(0, "Lifecycle peel kickoff")
+	if match_node.match_state != MatchController.MatchState.LIVE:
+		push_error("Smoke lifecycle peel: kickoff must still resume LIVE")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player == null or match_node.controlled_player.team_id != 0:
+		push_error("Smoke lifecycle peel: kickoff must still control Home")
+		get_tree().quit(1)
+		return
+	if ball.carrier == null or not ball.carrier.has_ball:
+		push_error("Smoke lifecycle peel: kickoff must still leave a carrier")
+		get_tree().quit(1)
+		return
+	var kickoff_seq_ok := true
+	# Rule restart via thin MC delegate — Away traveling award still resumes LIVE.
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	await match_node._run_rule_restart("traveling", "Lifecycle peel traveling", 1, Vector3(1.0, 0.0, 4.0))
+	if match_node.match_state != MatchController.MatchState.LIVE:
+		push_error("Smoke lifecycle peel: rule restart must still resume LIVE")
+		get_tree().quit(1)
+		return
+	if ball.carrier == null or ball.carrier.team_id != 1 or not ball.carrier.has_ball:
+		push_error("Smoke lifecycle peel: rule restart must still leave Away with the ball")
+		get_tree().quit(1)
+		return
+	if match_node.controlled_player == null or match_node.controlled_player.team_id != 0:
+		push_error("Smoke lifecycle peel: Away award must still keep Home control")
+		get_tree().quit(1)
+		return
+	var restart_seq_ok := true
+	# Prior peels remain owned separately.
+	var prior_meta_ok := match_node.match_meta != null and match_node.match_meta is MatchMetaSideEffects
+	var prior_restart_life_ok := match_node.restart != null and match_node.restart is RestartOrchestration
+	var prior_kickoff_life_ok := (
+		match_node.kickoff_placement != null
+		and match_node.kickoff_placement is KickoffPlacement
+	)
+	if not prior_meta_ok or not prior_restart_life_ok or not prior_kickoff_life_ok:
+		push_error("Smoke lifecycle peel: prior Meta / Restart / Kickoff peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke MatchLifecycleOrchestration OK kickoff=",
+		kickoff_seq_ok,
+		" restart=",
+		restart_seq_ok,
+		" freeze=",
+		freeze_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 

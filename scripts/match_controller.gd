@@ -30,6 +30,7 @@ class_name MatchController
 ## Kickoff: KickoffPlacement owns kickoff shape + overlap resolve (Arch §3 / R4.1 peel).
 ## 7 m ready: SevenMeterReady owns stall tick + clear (Arch §14 / R3.11 peel).
 ## Meta: MatchMetaSideEffects owns hotseat P2 apply, kit retint, training drill (R7.1 / §10.1 peel).
+## Lifecycle: MatchLifecycleOrchestration owns goal / period / restart / kickoff sequences (Arch §3 / R4.1 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel).
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -159,6 +160,8 @@ var kickoff_placement: KickoffPlacement
 var seven_meter_ready: SevenMeterReady
 ## Hotseat P2 / kit pack / training drill (R7.1 / §10.1 peel) — MetaMode still owns flags.
 var match_meta: MatchMetaSideEffects
+## Goal / period / restart / kickoff sequences (Arch §3 / R4.1 peel).
+var match_lifecycle: MatchLifecycleOrchestration
 ## Async restart freeze / give-ball / resume orchestration (Arch peel).
 var restart: RestartOrchestration
 ## Team control handoff — auto Home carrier + Q/R switch helpers (Arch peel).
@@ -447,6 +450,7 @@ func _init() -> void:
 	kickoff_placement = KickoffPlacement.new()
 	seven_meter_ready = SevenMeterReady.new()
 	match_meta = MatchMetaSideEffects.new()
+	match_lifecycle = MatchLifecycleOrchestration.new()
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	tactics = TacticalCoordinator.new()
@@ -511,6 +515,8 @@ func _ready() -> void:
 		seven_meter_ready = SevenMeterReady.new()
 	if match_meta == null:
 		match_meta = MatchMetaSideEffects.new()
+	if match_lifecycle == null:
+		match_lifecycle = MatchLifecycleOrchestration.new()
 	if restart == null:
 		restart = RestartOrchestration.new()
 	if control_handoff == null:
@@ -543,6 +549,7 @@ func _ready() -> void:
 	restart.bind(self)
 	seven_meter_ready.bind(self)
 	match_meta.bind(self)
+	match_lifecycle.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -1627,75 +1634,10 @@ func _on_rule_violation(code: String, message: String, awarding_team_id: int, sp
 	_run_rule_restart(code, message, awarding_team_id, spot)
 
 
+## Thin delegate — rule-restart sequence ownership lives on MatchLifecycleOrchestration.
 func _run_rule_restart(code: String, _message: String, awarding_team_id: int, spot: Vector3) -> void:
-	# Freeze / give-ball / resume timing lives on RestartOrchestration.
-	if restart == null:
-		restart = RestartOrchestration.new()
-		restart.bind(self)
-	match_state = MatchState.RULE_RESTART
-	rules.begin_lockout()
-	_set_players_frozen(true)
-	_clear_possession()
-	# Refresh 3 m wall cue for this restart (or clear if this code has no wall).
-	if rules_ownership:
-		rules_ownership.begin_wall_for_code(code, spot, awarding_team_id)
-	elif Formations.uses_three_meter_wall(code):
-		_begin_wall_cue(spot, Formations.three_meter_wall_gap(code), awarding_team_id)
-	else:
-		_clear_wall_cue()
-
-	var taker := RestartOrchestration.pick_rule_taker(
-		code,
-		awarding_team_id,
-		spot,
-		Callable(self, "_goalkeeper_for"),
-		Callable(self, "_nearest_outfield"),
-		Callable(self, "_roster_for_team"),
-		Callable(self, "_first_outfield")
-	)
-
-	# Phase 4/D: place both teams into set-piece shape (9 m wall / 7 m / throw-in).
-	_place_set_piece(code, awarding_team_id, spot, taker)
-
-	if taker:
-		RestartOrchestration.pose_rule_taker(taker, code, awarding_team_id, spot)
-		_give_ball_to(taker)
-		_ensure_match_camera()
-		match_camera.set_attack_for_team(awarding_team_id)
-		rules.on_pickup(taker)
-
-	# Prefer controlling the home taker on home awards; else first outfield.
-	var home_ctrl := ControlHandoff.pick_home_control(
-		awarding_team_id, taker, _home_players, Callable(self, "_first_outfield")
-	)
-	if home_ctrl:
-		_set_controlled(home_ctrl)
-
-	_refresh_hud()
-	_update_rules_hud()
-	_ensure_match_hud()
-	match_hud.flash_restart(code, awarding_team_id)
-
-	await restart.await_freeze(RESTART_FREEZE)
-	if match_state == MatchState.MATCH_OVER:
-		return
-	# Soft-lock guard: never leave RULE_RESTART without a live ball + unfrozen roster.
-	if RestartOrchestration.needs_re_give(taker, ball):
-		_give_ball_to(taker)
-		rules.on_pickup(taker)
-	rules.end_lockout()
-	_set_players_frozen(false)
-	match_state = MatchState.LIVE
-	_reset_core_loop_guards()
-	# Wave 4 / R3.11: arm 7 m ready window once the set piece goes live.
-	var seven := RestartOrchestration.seven_m_ready_after_resume(code, awarding_team_id)
-	if seven.get("live", false):
-		_seven_m_live = true
-		_seven_m_timer = float(seven.get("timer", 0.0))
-		_seven_m_award_team = int(seven.get("award_team", awarding_team_id))
-	else:
-		_clear_seven_m_ready()
-	_update_rules_hud()
+	_ensure_match_lifecycle()
+	await match_lifecycle.run_rule_restart(code, _message, awarding_team_id, spot)
 
 
 ## Roster accessor for RestartOrchestration.pick_rule_taker (Callable).
@@ -1919,145 +1861,22 @@ func _update_rules_hud() -> void:
 	match_hud.update_rules_hud()
 
 
+## Thin delegate — goal sequence ownership lives on MatchLifecycleOrchestration.
 func _on_goal_scored(scoring_team_id: int, goal_owner_team_id: int) -> void:
-	if match_state != MatchState.LIVE:
-		return
-	match_state = MatchState.GOAL_PAUSE
-	rules.begin_lockout()
-	_clear_wall_cue()
-	_set_players_frozen(true)
-	simulation.add_goal(scoring_team_id)
-	var goal_pos := ball.global_position if ball else Vector3.ZERO
-	var scorer: Player = null
-	if ball != null:
-		var raw_shooter: Variant = ball.last_shot_meta.get("shooter", null)
-		if raw_shooter == null:
-			raw_shooter = ball.last_shot_meta.get("passer", null)
-		if raw_shooter is Player and is_instance_valid(raw_shooter):
-			scorer = raw_shooter as Player
-	simulation.record_goal(scoring_team_id, goal_pos, scorer)
-	print("GOAL! Home %d — Away %d (kickoff → team %d)" % [score_home, score_away, goal_owner_team_id])
-	_ensure_match_hud()
-	match_hud.set_score(score_home, score_away)
-	_update_stats_hud(true)
-	if _match_audio:
-		_match_audio.play_goal_cheer()
-	if MetaMode.play_mode == MetaMode.PlayMode.TRAINING and scoring_team_id == 0:
-		MetaMode.training_goals += 1
-		_update_meta_hud()
-	# Phase 5 juice: slow-mo + punchy banner / screen flash (wall-clock pause).
-	# Goal-pause timing lives on RestartOrchestration.
-	if restart == null:
-		restart = RestartOrchestration.new()
-		restart.bind(self)
-	Engine.time_scale = GOAL_SLOWMO_SCALE
-	_ensure_match_hud()
-	match_hud.flash_goal(scoring_team_id)
-	# Conceding team (goal owner) restarts from center.
-	_pending_kickoff_team = goal_owner_team_id
-	await restart.await_freeze(GOAL_PAUSE_DELAY, true)
-	Engine.time_scale = 1.0
-	if match_state == MatchState.MATCH_OVER:
-		return
-	await _run_kickoff(_pending_kickoff_team, "Restart")
+	_ensure_match_lifecycle()
+	await match_lifecycle.on_goal_scored(scoring_team_id, goal_owner_team_id)
 
 
+## Thin delegate — period-break / match-over sequence ownership lives on MatchLifecycleOrchestration.
 func _on_period_expired() -> void:
-	if match_state != MatchState.LIVE:
-		return
-	match_state = MatchState.PERIOD_BREAK
-	rules.begin_lockout()
-	_clear_wall_cue()
-	_set_players_frozen(true)
-	print("Period %d ended. Score Home %d — Away %d" % [current_period, score_home, score_away])
-	# End-state hanging digits — ArenaScoreboardPresentation owns the paint.
-	if arena_scoreboard == null:
-		arena_scoreboard = ArenaScoreboardPresentation.new()
-		arena_scoreboard.bind(self, _find_court())
-	arena_scoreboard.paint_end_state()
-	_update_stats_hud(true)
-	var stats_line := ""
-	if simulation and simulation.statistics:
-		stats_line = simulation.statistics.period_report()
-		print("Period stats: ", stats_line)
-	if current_period >= periods_total:
-		match_state = MatchState.MATCH_OVER
-		simulation.record_match_finished()
-		MetaMode.record_match_result(score_home, score_away)
-		_update_meta_hud()
-		_ensure_match_hud()
-		match_hud.flash_match_over(score_home, score_away, stats_line)
-		print(
-			"MATCH OVER. Final Home %d — Away %d · %s"
-			% [score_home, score_away, MetaMode.season_summary()]
-		)
-		_set_players_frozen(true)
-		return
-	_ensure_match_hud()
-	match_hud.flash_period_end(current_period, stats_line)
-	if restart == null:
-		restart = RestartOrchestration.new()
-		restart.bind(self)
-	await restart.await_freeze(PERIOD_BREAK_DELAY)
-	simulation.advance_period()
-	# Alternate kickoff each period: home starts P1, away starts P2, …
-	var kick_team := RestartOrchestration.period_kickoff_team(current_period)
-	await _run_kickoff(kick_team, "Period %d kickoff" % current_period)
+	_ensure_match_lifecycle()
+	await match_lifecycle.on_period_expired()
 
 
+## Thin delegate — kickoff sequence ownership lives on MatchLifecycleOrchestration.
 func _run_kickoff(kickoff_team_id: int, reason: String = "Kickoff") -> void:
-	# Freeze / give-ball / resume timing lives on RestartOrchestration.
-	if restart == null:
-		restart = RestartOrchestration.new()
-		restart.bind(self)
-	match_state = MatchState.PRE_KICKOFF
-	rules.begin_lockout()
-	_clear_wall_cue()
-	_set_players_frozen(true)
-	_reset_players_and_ball()
-	# First live kickoff of the match → MATCH_STARTED (Arch §10).
-	if (
-		simulation
-		and simulation.events.events_of_type(MatchEventSystem.Type.MATCH_STARTED).is_empty()
-	):
-		simulation.record_match_started(kickoff_team_id)
-	# Phase 4: compact kickoff shape (wings + backcourt) instead of spawn freeze.
-	_place_kickoff_shape(kickoff_team_id)
-	var roster := _on_court_players(kickoff_team_id)
-	var taker := _first_outfield(roster)
-	if taker == null and not roster.is_empty():
-		taker = roster[0]
-	# Place taker near center facing the attack; give possession.
-	if taker:
-		RestartOrchestration.pose_kickoff_taker(taker, kickoff_team_id)
-		_resolve_player_overlaps(taker)
-		_give_ball_to(taker)
-		_ensure_match_camera()
-		match_camera.set_attack_for_team(kickoff_team_id)
-		rules.on_pickup(taker)
-	# Human always controls Home via ControlHandoff (ride taker or defensive outfielder).
-	var home_ctrl := ControlHandoff.pick_home_control(
-		kickoff_team_id, taker, _home_players, Callable(self, "_first_outfield")
-	)
-	if home_ctrl:
-		_set_controlled(home_ctrl)
-	_refresh_hud()
-	_update_rules_hud()
-	_ensure_match_hud()
-	match_hud.flash_kickoff(reason, kickoff_team_id)
-	print("%s — team %d has the ball" % [reason, kickoff_team_id])
-	await restart.await_freeze(KICKOFF_FREEZE)
-	if match_state == MatchState.MATCH_OVER:
-		return
-	# Soft-lock guard: same as rule restart — never go LIVE with no carrier.
-	if RestartOrchestration.needs_re_give(taker, ball):
-		_give_ball_to(taker)
-		rules.on_pickup(taker)
-	rules.end_lockout()
-	_set_players_frozen(false)
-	match_state = MatchState.LIVE
-	_reset_core_loop_guards()
-	_update_rules_hud()
+	_ensure_match_lifecycle()
+	await match_lifecycle.run_kickoff(kickoff_team_id, reason)
 
 
 ## Thin delegate — kickoff shape ownership lives on KickoffPlacement.
@@ -2179,6 +1998,12 @@ func _ensure_match_meta() -> void:
 	if match_meta == null:
 		match_meta = MatchMetaSideEffects.new()
 	match_meta.bind(self)
+
+
+func _ensure_match_lifecycle() -> void:
+	if match_lifecycle == null:
+		match_lifecycle = MatchLifecycleOrchestration.new()
+	match_lifecycle.bind(self)
 
 
 ## Thin delegate — kit-pack retint ownership lives on MatchMetaSideEffects.
