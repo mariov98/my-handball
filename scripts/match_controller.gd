@@ -32,7 +32,8 @@ class_name MatchController
 ## Meta: MatchMetaSideEffects owns hotseat P2 apply, kit retint, training drill (R7.1 / §10.1 peel).
 ## Lifecycle: MatchLifecycleOrchestration owns goal / period / restart / kickoff sequences (Arch §3 / R4.1 peel).
 ## Control apply: ControlApply owns `_set_controlled` pad/highlight/AI/HUD apply + exclusion HUD/AI side effects (Arch / R7.2 peel).
-## Restart / control: RestartOrchestration + ControlHandoff (Arch peel) — ControlHandoff still picks.
+## Freeze / reset apply: FreezeResetApply owns roster freeze flags + spawn reset (Arch §3 / R4.1 peel).
+## Restart / control: RestartOrchestration + ControlHandoff (Arch peel) — ControlHandoff still picks; RestartOrchestration still owns freeze windows.
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
 enum AimMode { FACE, MOUSE_COURT }
@@ -169,6 +170,8 @@ var restart: RestartOrchestration
 var control_handoff: ControlHandoff
 ## Team-control apply + exclusion HUD/AI side effects (Arch / R7.2 peel). ControlHandoff still picks.
 var control_apply: ControlApply
+## Roster freeze flags + spawn reset apply (Arch §3 / R4.1 peel). RestartOrchestration still owns freeze windows.
+var freeze_reset_apply: FreezeResetApply
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite — forwarded to MatchHudPresentation (smoke / callers keep names).
@@ -457,6 +460,7 @@ func _init() -> void:
 	restart = RestartOrchestration.new()
 	control_handoff = ControlHandoff.new()
 	control_apply = ControlApply.new()
+	freeze_reset_apply = FreezeResetApply.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -527,6 +531,8 @@ func _ready() -> void:
 		control_handoff = ControlHandoff.new()
 	if control_apply == null:
 		control_apply = ControlApply.new()
+	if freeze_reset_apply == null:
+		freeze_reset_apply = FreezeResetApply.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	# Wire Delayed queue into ActionPipeline (auto-enqueue stays off — zero feel).
@@ -557,6 +563,7 @@ func _ready() -> void:
 	match_meta.bind(self)
 	match_lifecycle.bind(self)
 	control_apply.bind(self)
+	freeze_reset_apply.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -1842,26 +1849,16 @@ func _resolve_player_overlaps(anchor: Player = null) -> void:
 	kickoff_placement.resolve_player_overlaps(_all_players(), anchor)
 
 
+## Thin delegate — spawn reset apply ownership lives on FreezeResetApply.
 func _reset_players_and_ball() -> void:
-	for p in _home_players:
-		p.reset_to_start()
-	for p in _away_players:
-		p.reset_to_start()
-	ball.reset_to_start()
-	rules.reset_possession_tracking()
+	_ensure_freeze_reset_apply()
+	freeze_reset_apply.reset_players_and_ball()
 
 
+## Thin delegate — roster freeze apply ownership lives on FreezeResetApply.
 func _set_players_frozen(frozen: bool) -> void:
-	if frozen:
-		_cancel_charge()
-	for p in _home_players:
-		p.match_frozen = frozen
-		if frozen:
-			p.velocity = Vector3.ZERO
-	for p in _away_players:
-		p.match_frozen = frozen
-		if frozen:
-			p.velocity = Vector3.ZERO
+	_ensure_freeze_reset_apply()
+	freeze_reset_apply.set_players_frozen(frozen)
 
 
 func _refresh_hud() -> void:
@@ -1959,6 +1956,12 @@ func _ensure_control_apply() -> void:
 	if control_apply == null:
 		control_apply = ControlApply.new()
 	control_apply.bind(self)
+
+
+func _ensure_freeze_reset_apply() -> void:
+	if freeze_reset_apply == null:
+		freeze_reset_apply = FreezeResetApply.new()
+	freeze_reset_apply.bind(self)
 
 
 ## Thin delegate — kit-pack retint ownership lives on MatchMetaSideEffects.
