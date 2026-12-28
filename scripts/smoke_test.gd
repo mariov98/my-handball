@@ -10358,20 +10358,24 @@ func _smoke_gfx_r1(match_node: MatchController) -> bool:
 
 	# Running: phase-synced blend at full weight, feet plant and don't skate.
 	var contacts_before := fp.contact_count(0) + fp.contact_count(1)
-	# Stationarity, not distance to the lock: probes read one frame behind the rig.
+	# Read the solved pose, not BoneAttachment probes: those trail the rig by speed × dt.
 	var max_drift := 0.0
 	var planted_frames := [0, 0]
 	var stance_start := [Vector3.ZERO, Vector3.ZERO]
+	var planted_t := 0.0
 	var run_t := 0.0
 	while run_t < 1.6:
-		run_t += await _smoke_r1_tick(rig, visual, motion, 5.0)
+		var run_dt := await _smoke_r1_tick(rig, visual, motion, 5.0)
+		run_t += run_dt
+		if fp.is_planted(0) or fp.is_planted(1):
+			planted_t += run_dt
 		for side in 2:
 			if fp.is_planted(side):
 				planted_frames[side] += 1
-				var foot: Vector3 = (probes["Foot.L" if side == 0 else "Foot.R"] as Node3D).global_position
-				if planted_frames[side] == 3:
+				var foot: Vector3 = fp.solved_foot_world(side)
+				if planted_frames[side] == 1:
 					stance_start[side] = foot
-				elif planted_frames[side] > 3:
+				else:
 					var d: Vector3 = foot - stance_start[side]
 					max_drift = maxf(max_drift, Vector2(d.x, d.z).length())
 			else:
@@ -10387,6 +10391,11 @@ func _smoke_gfx_r1(match_node: MatchController) -> bool:
 		return false
 	if max_drift > 0.02:
 		push_error("Smoke GFX-R1: planted foot skated %.3f m" % max_drift)
+		rig.queue_free()
+		return false
+	# Locks must actually hold through the stance, not release on touchdown.
+	if planted_t < run_t * 0.25:
+		push_error("Smoke GFX-R1: feet planted only %.0f%% of the run" % (100.0 * planted_t / run_t))
 		rig.queue_free()
 		return false
 	var lean_fwd := 0.0
@@ -10509,8 +10518,8 @@ func _smoke_gfx_r1(match_node: MatchController) -> bool:
 		return false
 
 	print(
-		"Smoke GFX-R1 skeletal OK walk_v=%.2f run_v=%.2f contacts=%d drift=%.3f lean=%.3f support=%.3f palm=%.3f stagger=%.3f lift=%.2f"
-		% [speeds.x, speeds.y, contacts, max_drift, lean_fwd, support_err, palm_err, peak, lift.y]
+		"Smoke GFX-R1 skeletal OK walk_v=%.2f run_v=%.2f contacts=%d drift=%.3f planted=%.0f%% lean=%.3f support=%.3f palm=%.3f stagger=%.3f lift=%.2f"
+		% [speeds.x, speeds.y, contacts, max_drift, 100.0 * planted_t / run_t, lean_fwd, support_err, palm_err, peak, lift.y]
 	)
 	rig.queue_free()
 	return true

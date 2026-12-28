@@ -4,7 +4,8 @@ class_name FootPlantIK
 ## Foot planting and ground interaction (RIG-003 / ANM-008 / ANM-009).
 ## - Detects touchdown from the animated foot height (after the locomotion blend).
 ## - Locks a planted foot in world XZ so it doesn't skate while the body moves or
-##   turns; releases when the stance ends or the lock stretches too far.
+##   turns; releases when the stance ends, the lock stretches too far, or the
+##   leg can no longer reach it (heel-off instead of sliding).
 ## - Raycasts the court (layer 1) under each foot and keeps soles on the surface.
 ## - Two-bone leg IK reaches the planted target; the pelvis drops if a leg can't.
 ## - The handball pivot foot (rules) holds its lock longer while stationary.
@@ -19,6 +20,8 @@ const CONTACT_EXIT := 0.09
 ## World metres a lock may stretch before the foot is released to the animation.
 const RELEASE_STRETCH_M := 0.30
 const PIVOT_RELEASE_STRETCH_M := 0.55
+## World metres the solved foot may fall short of its lock before the lock lets go.
+const LOCK_SLIP_M := 0.01
 const UNLOCK_BLEND_S := 0.10
 const MAX_PELVIS_DROP := 0.10
 const GROUND_PROBE_UP := 0.6
@@ -44,6 +47,7 @@ var _contact_count := [0, 0]
 var _weight: float = 0.0
 var _pelvis_drop: float = 0.0
 var _last_target_world := [Vector3.ZERO, Vector3.ZERO]
+var _solved_world := [Vector3.ZERO, Vector3.ZERO]
 
 
 func configure(motion: BodyMotion, sole_offset: float, stand_foot_y: float) -> void:
@@ -71,6 +75,12 @@ func locked_world_position(side: int) -> Vector3:
 ## Last IK foot target in world space (planted or swinging).
 func foot_target_world(side: int) -> Vector3:
 	return _last_target_world[side]
+
+
+## Foot the skeleton actually posed this frame (after IK reach limits), in world space.
+## Unlike a BoneAttachment3D it does not trail the rig by a frame.
+func solved_foot_world(side: int) -> Vector3:
+	return _solved_world[side]
 
 
 func pelvis_drop() -> float:
@@ -134,6 +144,9 @@ func _process_modification() -> void:
 		var foot_basis: Basis = sk.get_bone_global_pose(_foot[side]).basis
 		var reached := TwoBoneIK.solve(sk, _upper[side], _lower[side], ends[side], targets[side], poles[side])
 		TwoBoneIK.set_global_transform(sk, _foot[side], Transform3D(foot_basis, reached))
+		_solved_world[side] = skel_xf * sk.get_bone_global_pose(_foot[side]).origin
+		if _locked[side] and reached.distance_to(targets[side]) * scale > LOCK_SLIP_M:
+			_release(side)
 
 
 func _update_contact(side: int, foot_height: float, anim_world: Vector3, dt: float) -> void:
