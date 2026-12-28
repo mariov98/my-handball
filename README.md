@@ -252,6 +252,19 @@ Readability and juice **without** reworking gameplay systems. Engine materials +
 | **Arena (GFX-M4 lite)** | Tiered stands, ad board placeholders, hanging scoreboard + HUD strip, hall floods for mid-court readability. No crowd sim / paid packs. |
 | **Kits (GFX-M5 lite)** | Home≠Away Shirt/Pants colours; chest + back jersey numbers on Torso; Esc → **K** kit packs retint without swapping the model. No full kit editor. |
 
+### GFX-R1 realism slice — skeletal layers + body physics
+
+Procedural `SkeletonModifier3D` layers on the same Quaternius rig (`scripts/visuals/body/`). Still hand-keyed CC0 clips — **no mocap, no anatomical models**.
+
+| Feature | How it feels in play |
+|---------|----------------------|
+| **Locomotion blend** | Walk↔Run sampled phase-synced (touchdowns aligned) and cadence matched to real ground speed, so feet stop sliding. Throw/Catch keep the legs on the locomotion cycle (upper/lower body split). |
+| **Foot planting** | Stance foot locked in world space, sole raycast onto the floor, pelvis drops when a leg can't reach; handball pivot foot stays pinned while holding the ball. Idle soles now sit on the floor. |
+| **Balance** | Torso leans into acceleration (≈ atan(a/g)), spring-damper stagger on body contact, head tracks the ball. |
+| **Hands on ball** | Two-bone arm IK: two-hand hold at the chest, palm on top of the dribble, both hands reach toward an incoming free ball. Ball physics stays sim-owned. |
+| **Ball flight** | Quadratic drag + Magnus lift from release backspin, spin decay, rolling resistance (`scripts/physics/ball_aerodynamics.gd`). Gameplay gravity unchanged. |
+| **Body contact** | Mass-weighted inelastic impulse between colliding player capsules (`scripts/physics/body_contact.gd`); the hit feeds the stagger spring. Fouls still come from the rules layer. |
+
 ## Phase 4 — tactics lite (still in)
 
 Team-play primitives for **3 outfield + GK**. Spacing is handball-recognizable (wing / backcourt / soft pivot) without full playbooks.
@@ -343,6 +356,8 @@ scenes/match/       match.tscn, camera_rig.tscn
 scenes/ui/          hud.tscn
 scripts/            match_controller, player, ball, craft helpers, camera, HUD, main_menu (top-level OK)
   visuals/          SkinnedPlayerVisual (GFX-M1→M5 Skeleton3D locomotion + actions + kit/numbers)
+    body/           GFX-R1 skeleton modifiers: LocomotionBlendLayer, BalanceLayer, FootPlantIK, HandBallIK, TwoBoneIK, ClipSampler, BodyMotion
+  physics/          BallAerodynamics (drag / Magnus / spin), BodyContact (player-player impulses)
   scene_manager.gd  autoload — go_to_match / go_to_main (Arch §5)
   simulation/       MatchSimulation, MatchPlayState, PlayerRegistry, BallState, BallPossessionOrchestration, SoftLockGuards, RestartOrchestration, MatchLifecycleOrchestration, FreezeResetApply, KickoffPlacement, events, stats
   gameplay/         InputManager + ActionPipeline + DelayedActionQueue + CraftRouting + ChargeOrchestration + ShootCamPresentation + MatchCameraPresentation + ShotPassOrchestration + SubstitutionOrchestration + FakeDribbleOrchestration + MatchHudPresentation + ArenaScoreboardPresentation + HelpRemapOverlay + MatchMetaSideEffects + ControlHandoff + ControlApply + AimMath + ShotBlockTraces
@@ -449,7 +464,7 @@ resources/          players sample .tres; rules/default_competition_ruleset.tres
 godot --path . -- --smoke
 ```
 
-Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1→M5** skinned Skeleton3D + locomotion/landing + catch/pass/shoot/dribble + arena presentation + kit/numbers + **playtest feel** (aim/pass/spacing/AI soft-lock) asserts.
+Expect `SMOKE_OK` after Phase 1–5 + Phase A–G + Waves 0–6 + shoot-cam + core-loop feel + AI credibility checks (pressure outlets, contest windows, GK shot-line cover) + feel polish (accel/throw/catch/contact/flight/GK) + control indicator (name + P1/P2, hotseat) + **GFX-M1→M5** skinned Skeleton3D + locomotion/landing + catch/pass/shoot/dribble + arena presentation + kit/numbers + **GFX-R1** skeletal layers (foot lock, blend split, hand IK, stagger, ball aero, body contacts) + **playtest feel** (aim/pass/spacing/AI soft-lock) asserts.
 
 Headless / CI tip: prefer `--rendering-driver opengl3` under `xvfb-run` when Vulkan is unavailable.
 
@@ -465,6 +480,7 @@ See Project store doc `docs/visual-graphics-requirements-v1.md` for the full gra
 - [x] GFX-M3 handball action clips synced to craft (catch/pass/shoot/dribble; GK gap documented)
 - [x] GFX-M4 arena presentation (lite stands / ads / scoreboard / lighting / HUD strip)
 - [x] GFX-M5 kit / numbers customization (lite Shirt/Pants tint + jersey numbers; no full editor)
+- [~] GFX-R1 realism slice (procedural skeletal layers, foot planting, hand-ball IK, ball aero, body contacts; mocap + anatomical models blocked on assets)
 
 ## License
 

@@ -44,6 +44,10 @@ const VISUAL_HEIGHT_M := 1.90
 const SEPARATION_PUSH := 22.0
 ## Extra planar gap beyond 2× body radius for soft depenetration.
 const SEPARATION_EXTRA_M := 0.36
+## Body mass from height (kg = BMI × h²) for contact momentum; athletic build.
+const BODY_MASS_INDEX := 23.5
+## Dribble bounce anchor in body space (+Z forward, −X = right-hand side), metres.
+const DRIBBLE_ANCHOR_LOCAL := Vector3(-0.34, 1.0, 0.36)
 ## Physics layers: 1=court, 2=player (see project.godot layer_names).
 const COLLISION_LAYER_PLAYER := 2
 const COLLISION_MASK_COURT_AND_PLAYERS := 1 | 2
@@ -304,6 +308,8 @@ var use_skinned_visual: bool = true
 var _skinned_throw_was_active: bool = false
 ## Last ThrowMotion phase pushed to skinned sync (seek on change).
 var _skinned_throw_phase: int = -1
+## Motion snapshot for skeletal layers (blend / balance / foot plant / hand IK).
+var _body_motion := BodyMotion.new()
 
 
 func _ready() -> void:
@@ -494,7 +500,10 @@ func _physics_process(delta: float) -> void:
 
 	# Soft velocity push clears nested capsules without freezing wish/slide motion.
 	_apply_soft_player_separation()
+	var pre_slide_velocity := velocity
 	move_and_slide()
+	if not on_bench and not excluded:
+		BodyContact.resolve(self, pre_slide_velocity)
 	if is_goalkeeper and _seven_m_lock:
 		_enforce_gk_four_meter()
 
@@ -534,6 +543,7 @@ func _physics_process(delta: float) -> void:
 			velocity.y = 0.0
 	_tick_throw_motion(delta)
 	_update_locomotion_anim(delta, planar.length())
+	_feed_body_motion(delta)
 	_update_skinned_locomotion(planar.length(), delta)
 	_apply_pivot_plant_visual(delta, planar.length())
 	_update_arm_pose(delta)
@@ -1152,6 +1162,7 @@ func reset_to_start() -> void:
 	global_position = start_position
 	rotation.y = start_yaw
 	velocity = Vector3.ZERO
+	_body_motion.reset()
 	has_ball = false
 	dribbling = false
 	_pickup_block = 0.0
@@ -2798,9 +2809,51 @@ func _ensure_skinned_visual() -> void:
 	# Modular HandR keeps pose API; rename so find_child("HandR") hits the bone attach.
 	if _hand_r != null and _hand_r.name == "HandR":
 		_hand_r.name = "HandR_Proxy"
+	_skinned.install_body_layers(_body_motion)
 	# Reparent after _ready tree mutations settle (avoid busy remove_child).
 	call_deferred("_wire_ball_attach_to_hand")
 	_set_modular_meshes_visible(false)
+
+
+func body_motion() -> BodyMotion:
+	return _body_motion
+
+
+func body_mass_kg() -> float:
+	var h := definition.height_m if definition else VISUAL_HEIGHT_M
+	return BODY_MASS_INDEX * h * h
+
+
+## Contact impulse (N·s, world) received from BodyContact — drives visual stagger.
+func receive_body_impulse(impulse: Vector3) -> void:
+	_body_motion.add_impulse(impulse)
+
+
+## World point the dribble bounces under (right-hand side, waist height).
+func dribble_anchor() -> Vector3:
+	return global_transform * DRIBBLE_ANCHOR_LOCAL
+
+
+func _feed_body_motion(delta: float) -> void:
+	var seated := on_bench or excluded
+	var airborne := not (is_on_floor() or (global_position.y < 0.2 and velocity.y <= 0.8)) or velocity.y > 0.9
+	_body_motion.mass_kg = body_mass_kg()
+	_body_motion.update_kinematics(velocity, not (airborne or seated or diving), delta)
+	_body_motion.has_ball = has_ball
+	_body_motion.dribbling = dribbling and has_ball
+	_body_motion.ball_in_own_hand = has_ball and not dribbling
+	_body_motion.pivot_foot = pivot_foot
+	if match_ball == null or seated:
+		_body_motion.clear_ball()
+		return
+	var incoming := match_ball.carrier == null and not has_ball
+	_body_motion.update_ball(
+		match_ball.global_position,
+		match_ball.linear_velocity,
+		global_position + Vector3.UP * 1.2,
+		velocity,
+		incoming
+	)
 
 
 func _set_modular_meshes_visible(vis: bool) -> void:

@@ -3228,6 +3228,11 @@ func _ready() -> void:
 		" pack_retint=true hand=", hand_r_m5.name
 	)
 
+	# --- GFX-R1: skeletal realism layers + ball aerodynamics (visual-only; ANM-007) ---
+	if not await _smoke_gfx_r1(match_node):
+		get_tree().quit(1)
+		return
+
 	# --- Wave 2: throw & jump motion (pass / shoot / jump pass / jump shot / wing) ---
 	_smoke_prepare_live(match_node, ball)
 	player = match_node.controlled_player
@@ -5932,7 +5937,7 @@ func _ready() -> void:
 		push_error("Smoke feel: contact should carry more weight")
 		get_tree().quit(1)
 		return
-	if Ball.FLIGHT_DRAG < 0.3:
+	if BallAerodynamics.drag_accel(Vector3(20.0, 0.0, 0.0), 0.45, 0.12).length() < 6.0:
 		push_error("Smoke feel: free-ball flight drag missing")
 		get_tree().quit(1)
 		return
@@ -10167,6 +10172,13 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# GFX-R1: live AI play must have produced real momentum contacts.
+	if BodyContact.resolved_total <= 0:
+		push_error("Smoke GFX-R1: no body-contact impulses resolved during live play")
+		get_tree().quit(1)
+		return
+	print("Smoke GFX-R1 body contacts live=", BodyContact.resolved_total)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
@@ -10300,6 +10312,227 @@ func _smoke_park_unused_outfield(match_node: MatchController, keep: Array) -> vo
 		p.ai_enabled = false
 		p.match_frozen = true
 		park_i += 1
+
+
+## GFX-R1: drives a standalone skinned rig (no AI) so each skeletal layer is
+## asserted on its final pose via BoneAttachment3D probes.
+func _smoke_gfx_r1(match_node: MatchController) -> bool:
+	var rig := Node3D.new()
+	rig.name = "SmokeGfxR1Rig"
+	match_node.add_child(rig)
+	rig.global_position = Vector3(8.5, 0.0, -4.0)
+	var visual := SkinnedPlayerVisual.new()
+	rig.add_child(visual)
+	visual.setup()
+	var motion := BodyMotion.new()
+	visual.install_body_layers(motion)
+	var sk := visual.skeleton()
+	var loco := visual.locomotion_layer()
+	var fp := visual.foot_plant()
+	var hands := visual.hand_ik()
+	var balance := visual.balance_layer()
+	if sk == null or loco == null or fp == null or hands == null or balance == null:
+		push_error("Smoke GFX-R1: skeletal layers not installed")
+		rig.queue_free()
+		return false
+	var probes := {}
+	for bone_name in ["Foot.L", "Foot.R", "Fist.L", "Fist.R"]:
+		var probe := BoneAttachment3D.new()
+		probe.bone_name = bone_name
+		sk.add_child(probe)
+		probes[bone_name] = probe
+	var scale := sk.global_basis.get_scale().x
+	var speeds := loco.authored_speeds()
+	if speeds.x <= 0.3 or speeds.y <= speeds.x:
+		push_error("Smoke GFX-R1: stride analysis invalid walk=%.2f run=%.2f" % [speeds.x, speeds.y])
+		rig.queue_free()
+		return false
+
+	# Standing: soles on the court surface (not sunk under it).
+	await _smoke_r1_hold(rig, visual, motion, 0.0, 0.4)
+	var sole_y: float = (probes["Foot.L"] as Node3D).global_position.y - visual.sole_offset() * scale
+	if absf(sole_y) > 0.03:
+		push_error("Smoke GFX-R1: standing sole should sit on the court (y=%.3f)" % sole_y)
+		rig.queue_free()
+		return false
+
+	# Running: phase-synced blend at full weight, feet plant and don't skate.
+	var contacts_before := fp.contact_count(0) + fp.contact_count(1)
+	# Stationarity, not distance to the lock: probes read one frame behind the rig.
+	var max_drift := 0.0
+	var planted_frames := [0, 0]
+	var stance_start := [Vector3.ZERO, Vector3.ZERO]
+	var run_t := 0.0
+	while run_t < 1.6:
+		run_t += await _smoke_r1_tick(rig, visual, motion, 5.0)
+		for side in 2:
+			if fp.is_planted(side):
+				planted_frames[side] += 1
+				var foot: Vector3 = (probes["Foot.L" if side == 0 else "Foot.R"] as Node3D).global_position
+				if planted_frames[side] == 3:
+					stance_start[side] = foot
+				elif planted_frames[side] > 3:
+					var d: Vector3 = foot - stance_start[side]
+					max_drift = maxf(max_drift, Vector2(d.x, d.z).length())
+			else:
+				planted_frames[side] = 0
+	var contacts := fp.contact_count(0) + fp.contact_count(1) - contacts_before
+	if loco.lower_weight() < 0.9 or loco.mode() != LocomotionBlendLayer.Mode.FULL:
+		push_error("Smoke GFX-R1: locomotion blend should own the run (w=%.2f)" % loco.lower_weight())
+		rig.queue_free()
+		return false
+	if contacts < 2:
+		push_error("Smoke GFX-R1: expected foot contacts while running (got %d)" % contacts)
+		rig.queue_free()
+		return false
+	if max_drift > 0.02:
+		push_error("Smoke GFX-R1: planted foot skated %.3f m" % max_drift)
+		rig.queue_free()
+		return false
+	var lean_fwd := 0.0
+
+	# Throw while running: legs keep locomotion, upper body hands over to the clip.
+	var throw_t := 0.0
+	while throw_t < 0.35:
+		visual.sync_throw_overlay(SkinnedPlayerVisual.PHASE_RELEASE, throw_t == 0.0, false)
+		throw_t += await _smoke_r1_tick(rig, visual, motion, 5.0, false)
+	if loco.mode() != LocomotionBlendLayer.Mode.LEGS or loco.lower_weight() < 0.8 or loco.upper_weight() > 0.2:
+		push_error(
+			"Smoke GFX-R1: throw should split upper/lower (mode=%d lower=%.2f upper=%.2f)"
+			% [loco.mode(), loco.lower_weight(), loco.upper_weight()]
+		)
+		rig.queue_free()
+		return false
+
+	# Accelerating from rest leans the trunk into the push-off.
+	await _smoke_r1_hold(rig, visual, motion, 0.0, 0.6)
+	var accel_t := 0.0
+	while accel_t < 0.3:
+		accel_t += await _smoke_r1_tick(rig, visual, motion, minf(accel_t * 20.0, 6.0))
+		lean_fwd = maxf(lean_fwd, balance.tilt().z)
+	if lean_fwd < 0.04:
+		push_error("Smoke GFX-R1: acceleration should lean the trunk forward (%.3f rad)" % lean_fwd)
+		rig.queue_free()
+		return false
+
+	# Holding the ball standing: both hands bring it to the chest hold point.
+	motion.has_ball = true
+	motion.ball_in_own_hand = true
+	var hold_t := 0.0
+	while hold_t < 0.6:
+		motion.update_ball(visual.ball_attach.global_position, Vector3.ZERO, rig.global_position, Vector3.ZERO, false)
+		hold_t += await _smoke_r1_tick(rig, visual, motion, 0.0)
+	var support_err := (probes["Fist.L"] as Node3D).global_position.distance_to(hands.hand_target_world(HandBallIK.LEFT))
+	var hold_point := visual.global_transform * HandBallIK.HOLD_POINT_LOCAL
+	var ball_to_hold := visual.ball_attach.global_position.distance_to(hold_point)
+	if hands.hand_weight(HandBallIK.LEFT) < 0.95 or support_err > 0.05 or ball_to_hold > 0.15:
+		push_error(
+			"Smoke GFX-R1: two-hand hold should bring the ball to the chest (w=%.2f err=%.3f ball=%.3f)"
+			% [hands.hand_weight(HandBallIK.LEFT), support_err, ball_to_hold]
+		)
+		rig.queue_free()
+		return false
+
+	# Dribble: right palm rides the top of the bounce, lets go near the floor.
+	motion.ball_in_own_hand = false
+	motion.dribbling = true
+	var anchor := rig.global_transform * Player.DRIBBLE_ANCHOR_LOCAL
+	var dribble_t := 0.0
+	while dribble_t < 0.5:
+		motion.update_ball(anchor, Vector3.ZERO, rig.global_position, Vector3.ZERO, false)
+		dribble_t += await _smoke_r1_tick(rig, visual, motion, 0.0, true, true)
+	var palm_err := (probes["Fist.R"] as Node3D).global_position.distance_to(hands.hand_target_world(HandBallIK.RIGHT))
+	if hands.hand_weight(HandBallIK.RIGHT) < 0.6 or palm_err > 0.08:
+		push_error(
+			"Smoke GFX-R1: dribble palm should meet the ball top (w=%.2f err=%.3f)"
+			% [hands.hand_weight(HandBallIK.RIGHT), palm_err]
+		)
+		rig.queue_free()
+		return false
+	var low_t := 0.0
+	while low_t < 0.5:
+		motion.update_ball(Vector3(anchor.x, 0.15, anchor.z), Vector3.ZERO, rig.global_position, Vector3.ZERO, false)
+		low_t += await _smoke_r1_tick(rig, visual, motion, 0.0, true, true)
+	if hands.hand_weight(HandBallIK.RIGHT) > 0.1:
+		push_error("Smoke GFX-R1: palm should release a low dribble bounce")
+		rig.queue_free()
+		return false
+
+	# Incoming pass: both hands reach as the ball arrives.
+	motion.has_ball = false
+	motion.dribbling = false
+	var chest := rig.global_position + Vector3.UP * 1.2
+	var reach_t := 0.0
+	while reach_t < 0.35:
+		motion.update_ball(chest + Vector3(0.0, 0.0, 0.9), Vector3(0.0, 0.0, -8.0), chest, Vector3.ZERO, true)
+		reach_t += await _smoke_r1_tick(rig, visual, motion, 0.0)
+	if hands.hand_weight(HandBallIK.LEFT) < 0.5 or hands.hand_weight(HandBallIK.RIGHT) < 0.5:
+		push_error("Smoke GFX-R1: hands should reach for an incoming ball")
+		rig.queue_free()
+		return false
+
+	# Body contact: impulse staggers the trunk, spring recovers.
+	motion.clear_ball()
+	motion.add_impulse(Vector3(160.0, 0.0, 0.0))
+	var peak := 0.0
+	var hit_t := 0.0
+	while hit_t < 0.25:
+		hit_t += await _smoke_r1_tick(rig, visual, motion, 0.0)
+		peak = maxf(peak, balance.stagger_angle())
+	await _smoke_r1_hold(rig, visual, motion, 0.0, 1.6)
+	if peak < 0.08 or balance.stagger_angle() > 0.03:
+		push_error("Smoke GFX-R1: stagger peak=%.3f settle=%.3f" % [peak, balance.stagger_angle()])
+		rig.queue_free()
+		return false
+	var m := 1.9 * 1.9 * Player.BODY_MASS_INDEX
+	var j := BodyContact.impulse_magnitude(m, m * BodyContact.BRACE_MASS_SCALE, 4.0)
+	if j <= 0.0 or j / m > 4.0 * (1.0 + BodyContact.RESTITUTION):
+		push_error("Smoke GFX-R1: contact impulse out of range (%.1f)" % j)
+		rig.queue_free()
+		return false
+
+	# Ball aerodynamics: backspin lifts, drag opposes, rolling ball comes to rest.
+	var fwd := Vector3(0.0, 0.0, 20.0)
+	var spin := BallAerodynamics.release_spin(Vector3(0.0, 0.0, 1.0), Ball.SHOT_BACKSPIN, 0.0)
+	var lift := BallAerodynamics.magnus_accel(fwd, spin, 0.45, 0.12)
+	var drag := BallAerodynamics.drag_accel(fwd, 0.45, 0.12)
+	if lift.y <= 0.0 or drag.z >= 0.0:
+		push_error("Smoke GFX-R1: Magnus lift=%s drag=%s" % [lift, drag])
+		rig.queue_free()
+		return false
+	var roll := [Vector3(3.0, 0.0, 0.0), Vector3.ZERO]
+	for i in 600:
+		roll = BallAerodynamics.step(roll[0], roll[1], 0.45, 0.12, true, 18.0, 1.0 / 60.0)
+	if (roll[0] as Vector3).length() > BallAerodynamics.MIN_AERO_SPEED + 0.01:
+		push_error("Smoke GFX-R1: rolling ball should slow to rest (v=%.2f)" % (roll[0] as Vector3).length())
+		rig.queue_free()
+		return false
+
+	print(
+		"Smoke GFX-R1 skeletal OK walk_v=%.2f run_v=%.2f contacts=%d drift=%.3f lean=%.3f support=%.3f palm=%.3f stagger=%.3f lift=%.2f"
+		% [speeds.x, speeds.y, contacts, max_drift, lean_fwd, support_err, palm_err, peak, lift.y]
+	)
+	rig.queue_free()
+	return true
+
+
+func _smoke_r1_tick(
+	rig: Node3D, visual: SkinnedPlayerVisual, motion: BodyMotion, speed: float,
+	drive_locomotion: bool = true, dribbling: bool = false
+) -> float:
+	await get_tree().process_frame
+	var dt := get_process_delta_time()
+	rig.global_position += Vector3(0.0, 0.0, speed * dt)
+	motion.update_kinematics(Vector3(0.0, 0.0, speed), true, dt)
+	if drive_locomotion:
+		visual.set_locomotion(speed, false, false, false, motion.has_ball, dt, dribbling)
+	return dt
+
+
+func _smoke_r1_hold(rig: Node3D, visual: SkinnedPlayerVisual, motion: BodyMotion, speed: float, seconds: float) -> void:
+	var t := 0.0
+	while t < seconds:
+		t += await _smoke_r1_tick(rig, visual, motion, speed)
 
 
 func _smoke_snap_ball_to_carrier(ball: Ball) -> void:

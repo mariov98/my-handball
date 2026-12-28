@@ -8,10 +8,11 @@ signal released(player: Player)
 
 const FOLLOW_LERP := 40.0
 const SHOOT_UP_BIAS := 0.14
-## Light air drag on free flight so shots/passes arc instead of laser beams.
-const FLIGHT_DRAG := 0.55
-const FLIGHT_SPIN_DAMP := 1.8
-## Phase B procedural dribble bounce (approx continuous stream, no palm contact).
+## Release spin (rad/s): overhand backspin feeds Magnus lift; rifle spin is cosmetic.
+const SHOT_BACKSPIN := 10.0
+const PASS_BACKSPIN := 12.0
+const RELEASE_RIFLE_SPIN := 4.0
+## Phase B procedural dribble bounce; the skinned palm meets the top via HandBallIK.
 const DRIBBLE_PERIOD_S := 0.36
 const DRIBBLE_BALL_RADIUS := 0.12
 const DRIBBLE_FLOOR_PROBE := 2.4
@@ -58,7 +59,8 @@ func _physics_process(delta: float) -> void:
 	freeze = true
 	var target: Vector3 = carrier.ball_attach.global_position
 	if carrier.dribbling:
-		target = _dribble_follow_target(delta, target)
+		# Body anchor, not the hand: the palm IK reaches for the ball instead.
+		target = _dribble_follow_target(delta, carrier.dribble_anchor())
 	else:
 		_dribble_phase = 0.0
 		_dribble_was_low = false
@@ -67,19 +69,17 @@ func _physics_process(delta: float) -> void:
 	angular_velocity = Vector3.ZERO
 
 
-## Mild drag + spin damp so free balls read as handball flight, not lasers.
+## Drag, Magnus lift, spin decay and rolling resistance (BallAerodynamics).
 func _apply_flight_feel(delta: float) -> void:
 	if freeze:
 		return
-	var speed := linear_velocity.length()
-	if speed < 0.4:
-		return
-	var drag := 1.0 - clampf(FLIGHT_DRAG * delta, 0.0, 0.18)
-	linear_velocity *= drag
-	# Keep a touch of loft so longer shots don't flatten into the floor early.
-	if linear_velocity.y < 0.0 and speed > 6.0:
-		linear_velocity.y *= 1.0 - 0.12 * delta
-	angular_velocity = angular_velocity.lerp(Vector3.ZERO, 1.0 - exp(-FLIGHT_SPIN_DAMP * delta))
+	var on_floor := global_position.y <= DRIBBLE_BALL_RADIUS + 0.02 and absf(linear_velocity.y) < 0.5
+	var gravity := float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)) * gravity_scale
+	var out := BallAerodynamics.step(
+		linear_velocity, angular_velocity, mass, DRIBBLE_BALL_RADIUS, on_floor, gravity, delta
+	)
+	linear_velocity = out[0]
+	angular_velocity = out[1]
 
 
 ## Playability: never leave the ball stuck under the floor or outside the hall.
@@ -308,13 +308,9 @@ func release_and_shoot(
 		linear_velocity = dir * clampf(impulse_strength, lo, hi)
 	else:
 		apply_central_impulse(dir * impulse_strength)
-	# Readable spin from the throwing hand (procedural flight feel).
-	var side := Vector3.UP.cross(dir)
-	if side.length_squared() < 0.01:
-		side = Vector3.RIGHT
-	else:
-		side = side.normalized()
-	angular_velocity = side * (18.0 if is_pass else 26.0) + dir * 4.0
+	angular_velocity = BallAerodynamics.release_spin(
+		dir, PASS_BACKSPIN if is_pass else SHOT_BACKSPIN, RELEASE_RIFLE_SPIN
+	)
 	if _trail and _trail.has_method("set_active"):
 		_trail.call("set_active", true)
 	if shooter:
