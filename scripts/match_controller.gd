@@ -33,6 +33,7 @@ class_name MatchController
 ## Lifecycle: MatchLifecycleOrchestration owns goal / period / restart / kickoff sequences (Arch §3 / R4.1 peel).
 ## Control apply: ControlApply owns `_set_controlled` pad/highlight/AI/HUD apply + exclusion HUD/AI side effects (Arch / R7.2 peel).
 ## Freeze / reset apply: FreezeResetApply owns roster freeze flags + spawn reset (Arch §3 / R4.1 peel).
+## Aim: AimMath owns face / mouse-on-court / goal-plane aim math (Arch §7 / CTRL-005 / R5.4 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel) — ControlHandoff still picks; RestartOrchestration still owns freeze windows.
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -172,6 +173,8 @@ var control_handoff: ControlHandoff
 var control_apply: ControlApply
 ## Roster freeze flags + spawn reset apply (Arch §3 / R4.1 peel). RestartOrchestration still owns freeze windows.
 var freeze_reset_apply: FreezeResetApply
+## Face / mouse-on-court / goal-plane aim math (Arch §7 / CTRL-005 / R5.4 peel). Charge timing + shoot-cam stay.
+var aim_math: AimMath
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite — forwarded to MatchHudPresentation (smoke / callers keep names).
@@ -461,6 +464,7 @@ func _init() -> void:
 	control_handoff = ControlHandoff.new()
 	control_apply = ControlApply.new()
 	freeze_reset_apply = FreezeResetApply.new()
+	aim_math = AimMath.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -533,6 +537,8 @@ func _ready() -> void:
 		control_apply = ControlApply.new()
 	if freeze_reset_apply == null:
 		freeze_reset_apply = FreezeResetApply.new()
+	if aim_math == null:
+		aim_math = AimMath.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	# Wire Delayed queue into ActionPipeline (auto-enqueue stays off — zero feel).
@@ -564,6 +570,7 @@ func _ready() -> void:
 	match_lifecycle.bind(self)
 	control_apply.bind(self)
 	freeze_reset_apply.bind(self)
+	aim_math.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -1315,31 +1322,10 @@ func _best_pass_target(passer: Player, aim_hint: Vector3 = Vector3.ZERO) -> Play
 	return craft.best_pass_target(passer, _on_court_players(passer.team_id), aim_hint)
 
 
+## Thin delegate — face / mouse / goal-plane aim math lives on AimMath.
 func _compute_aim(lob: bool = false) -> Vector3:
-	# While charging with a goal-plane aim point, that is the primary shot aim.
-	if _shoot_goal_aim_active and controlled_player != null:
-		var from_g: Vector3 = controlled_player.global_position + Vector3(0, 1.2, 0)
-		var target_g := _shoot_goal_aim
-		if lob:
-			target_g.y = minf(target_g.y + 0.45, Court.GOAL_HEIGHT - 0.05)
-		var dir_g: Vector3 = target_g - from_g
-		if dir_g.length_squared() > 0.01:
-			return dir_g.normalized()
-	if aim_mode == AimMode.MOUSE_COURT:
-		var hit: Variant = _mouse_on_court()
-		if typeof(hit) == TYPE_VECTOR3:
-			var target: Vector3 = hit
-			# Lob aims a bit above the court plane hit so mouse mode can float it.
-			if lob:
-				target.y = 2.4
-			var from: Vector3 = controlled_player.global_position + Vector3(0, 1.2, 0)
-			var dir: Vector3 = target - from
-			if dir.length_squared() > 0.01:
-				return dir.normalized()
-	# Face-direction fallback / default — keep flat shots under the bar.
-	var face := controlled_player.face_direction()
-	face.y = 0.36 if lob else 0.06
-	return face.normalized()
+	_ensure_aim_math()
+	return aim_math.compute_aim(lob)
 
 
 func _spawn_shot_trace(from: Vector3, aim: Vector3, lob: bool, jump_q: int) -> void:
@@ -1406,21 +1392,10 @@ func _update_shot_hud() -> void:
 	match_hud.update_shot_hud()
 
 
+## Thin delegate — mouse ∩ court-plane ray lives on AimMath.
 func _mouse_on_court() -> Variant:
-	var cam := camera_rig.camera
-	if cam == null:
-		return null
-	var mouse := get_viewport().get_mouse_position()
-	var from := cam.project_ray_origin(mouse)
-	var ray_dir := cam.project_ray_normal(mouse)
-	# Intersect y = 0 court plane
-	if absf(ray_dir.y) < 0.0001:
-		return null
-	var t := -from.y / ray_dir.y
-	if t < 0.0:
-		return null
-	var point: Vector3 = from + ray_dir * t
-	return point
+	_ensure_aim_math()
+	return aim_math.mouse_on_court()
 
 
 func _update_camera_attack_side() -> void:
@@ -1504,28 +1479,9 @@ func _show_goal_crosshair_at(world_point: Vector3) -> void:
 		shoot_cam.show_crosshair_at(world_point)
 
 
-## Intersect aim ray with the attacked goal plane; clamp to the 3×2 mouth.
+## Thin delegate — goal-plane aim math lives on AimMath. ShootCam / smoke keep this host name.
 static func aim_point_on_goal_plane(from: Vector3, aim: Vector3, team_id: int) -> Vector3:
-	var goal_z := Court.HALF_LENGTH - 0.5 if team_id == 0 else -(Court.HALF_LENGTH - 0.5)
-	var dir := aim
-	if dir.length_squared() < 0.0001:
-		dir = Vector3(0.0, 0.12, signf(goal_z))
-	dir = dir.normalized()
-	var hit: Vector3
-	if absf(dir.z) < 0.001:
-		hit = Vector3(from.x, from.y, goal_z)
-	else:
-		var t := (goal_z - from.z) / dir.z
-		if t < 0.05:
-			# Aiming away from goal — fall back to mouth center.
-			hit = Vector3(0.0, Court.GOAL_HEIGHT * 0.55, goal_z)
-		else:
-			hit = from + dir * t
-	var half_w := Court.GOAL_WIDTH * 0.5
-	hit.x = clampf(hit.x, -half_w, half_w)
-	hit.y = clampf(hit.y, 0.08, Court.GOAL_HEIGHT - 0.05)
-	hit.z = goal_z
-	return hit
+	return AimMath.aim_point_on_goal_plane(from, aim, team_id)
 
 
 func _on_ball_picked_up(player: Player) -> void:
@@ -1962,6 +1918,12 @@ func _ensure_freeze_reset_apply() -> void:
 	if freeze_reset_apply == null:
 		freeze_reset_apply = FreezeResetApply.new()
 	freeze_reset_apply.bind(self)
+
+
+func _ensure_aim_math() -> void:
+	if aim_math == null:
+		aim_math = AimMath.new()
+	aim_math.bind(self)
 
 
 ## Thin delegate — kit-pack retint ownership lives on MatchMetaSideEffects.

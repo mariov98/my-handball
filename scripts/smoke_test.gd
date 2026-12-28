@@ -9691,6 +9691,227 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# --- AimMath (Arch §7 / CTRL-005 / R5.4 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/aim_math.gd"):
+		push_error("Smoke aim peel: missing scripts/gameplay/aim_math.gd")
+		get_tree().quit(1)
+		return
+	if match_node.aim_math == null or not (match_node.aim_math is AimMath):
+		push_error("Smoke aim peel: MatchController must own AimMath")
+		get_tree().quit(1)
+		return
+	if not match_node.has_method("_compute_aim") or not match_node.has_method("_mouse_on_court"):
+		push_error("Smoke aim peel: MatchController must keep thin _compute_aim / _mouse_on_court delegates")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	var aim_shooter: Player = match_node._first_outfield(match_node._home_players)
+	if aim_shooter == null:
+		push_error("Smoke aim peel: Home outfielder required")
+		get_tree().quit(1)
+		return
+	for p in match_node._all_players():
+		p.ai_enabled = false
+		p.velocity = Vector3.ZERO
+	aim_shooter.global_position = Vector3(0.0, 0.0, 8.0)
+	aim_shooter.velocity = Vector3.ZERO
+	aim_shooter.on_bench = false
+	aim_shooter.excluded = false
+	match_node._set_controlled(aim_shooter)
+	aim_shooter._pickup_block = 0.0
+	if not ball.try_pickup(aim_shooter):
+		_smoke_clear_ball(ball)
+		if not ball.try_pickup(aim_shooter):
+			push_error("Smoke aim peel: pickup failed")
+			get_tree().quit(1)
+			return
+	aim_shooter.has_ball = true
+	_smoke_snap_ball_to_carrier(ball)
+	aim_shooter.look_at(aim_shooter.global_position + Vector3(0.0, 0.0, 4.0), Vector3.UP)
+	match_node.aim_mode = MatchController.AimMode.FACE
+	match_node._clear_shoot_goal_aim()
+	var stay_ctrl_aim: Player = match_node.controlled_player
+	# Face-direction default / lob lift must stay identical.
+	var face_aim: Vector3 = match_node._compute_aim(false)
+	var face_want := aim_shooter.face_direction()
+	face_want.y = 0.06
+	face_want = face_want.normalized()
+	if face_aim.distance_to(face_want) > 0.001:
+		push_error("Smoke aim peel: Face mode must still aim along face direction")
+		get_tree().quit(1)
+		return
+	var helper_face: Vector3 = match_node.aim_math.compute_aim(false)
+	if helper_face.distance_to(face_aim) > 0.001:
+		push_error("Smoke aim peel: AimMath.compute_aim must match host _compute_aim")
+		get_tree().quit(1)
+		return
+	var lob_aim: Vector3 = match_node._compute_aim(true)
+	var lob_want := aim_shooter.face_direction()
+	lob_want.y = 0.36
+	lob_want = lob_want.normalized()
+	if lob_aim.distance_to(lob_want) > 0.001:
+		push_error("Smoke aim peel: Face lob must still lift aim to y=0.36")
+		get_tree().quit(1)
+		return
+	var face_ok := true
+	# Mouse-on-court ray: host and helper must agree (hit or null).
+	var host_mouse: Variant = match_node._mouse_on_court()
+	var helper_mouse: Variant = match_node.aim_math.mouse_on_court()
+	if typeof(host_mouse) != typeof(helper_mouse):
+		push_error("Smoke aim peel: host _mouse_on_court must match AimMath mouse ray")
+		get_tree().quit(1)
+		return
+	if typeof(host_mouse) == TYPE_VECTOR3:
+		if (host_mouse as Vector3).distance_to(helper_mouse as Vector3) > 0.001:
+			push_error("Smoke aim peel: mouse-on-court hit must match helper")
+			get_tree().quit(1)
+			return
+	match_node.aim_mode = MatchController.AimMode.MOUSE_COURT
+	var mouse_aim: Vector3 = match_node._compute_aim(false)
+	if mouse_aim.length_squared() < 0.01:
+		push_error("Smoke aim peel: Mouse mode must still return a usable aim")
+		get_tree().quit(1)
+		return
+	if typeof(host_mouse) == TYPE_VECTOR3:
+		var mouse_from: Vector3 = aim_shooter.global_position + Vector3(0, 1.2, 0)
+		var mouse_dir: Vector3 = (host_mouse as Vector3) - mouse_from
+		if mouse_dir.length_squared() > 0.01 and mouse_aim.distance_to(mouse_dir.normalized()) > 0.001:
+			push_error("Smoke aim peel: Mouse mode must still aim toward court-plane hit")
+			get_tree().quit(1)
+			return
+	else:
+		if mouse_aim.distance_to(face_want) > 0.001:
+			push_error("Smoke aim peel: Mouse mode must still fall back to face when the court ray misses")
+			get_tree().quit(1)
+			return
+	var mouse_ok := true
+	match_node.aim_mode = MatchController.AimMode.FACE
+	# Goal-plane aim while charging stays the primary shot aim.
+	var plane_target := Vector3(0.4, 1.1, Court.HALF_LENGTH - 0.5)
+	match_node._shoot_goal_aim = plane_target
+	match_node._shoot_goal_aim_active = true
+	var plane_aim: Vector3 = match_node._compute_aim(false)
+	var plane_from: Vector3 = aim_shooter.global_position + Vector3(0, 1.2, 0)
+	var plane_want: Vector3 = (plane_target - plane_from).normalized()
+	if plane_aim.distance_to(plane_want) > 0.001:
+		push_error("Smoke aim peel: charging must still aim at the goal-plane point")
+		get_tree().quit(1)
+		return
+	var plane_lob: Vector3 = match_node._compute_aim(true)
+	var plane_lob_target := plane_target
+	plane_lob_target.y = minf(plane_lob_target.y + 0.45, Court.GOAL_HEIGHT - 0.05)
+	var plane_lob_want: Vector3 = (plane_lob_target - plane_from).normalized()
+	if plane_lob.distance_to(plane_lob_want) > 0.001:
+		push_error("Smoke aim peel: charging lob must still lift the goal-plane aim")
+		get_tree().quit(1)
+		return
+	var host_plane := MatchController.aim_point_on_goal_plane(
+		plane_from, Vector3(0.0, 0.12, 1.0).normalized(), aim_shooter.team_id
+	)
+	var helper_plane := AimMath.aim_point_on_goal_plane(
+		plane_from, Vector3(0.0, 0.12, 1.0).normalized(), aim_shooter.team_id
+	)
+	if host_plane.distance_to(helper_plane) > 0.001:
+		push_error("Smoke aim peel: MatchController.aim_point_on_goal_plane must match AimMath")
+		get_tree().quit(1)
+		return
+	if absf(host_plane.z - (Court.HALF_LENGTH - 0.5)) > 0.05:
+		push_error("Smoke aim peel: goal-plane aim must still land on the Away goal plane")
+		get_tree().quit(1)
+		return
+	var plane_ok := true
+	# Charge hold pose still reads host _compute_aim and writes the same throw aim.
+	Input.action_press("shoot")
+	match_node._charging = true
+	match_node._charge_held_s = ShotCraft.CHARGE_TIME_S * 0.55
+	match_node._update_shot_charge(0.016)
+	var hold_aim: Vector3 = match_node._compute_aim(Input.is_action_pressed("lob"))
+	if aim_shooter.throw_aim_dir.distance_to(hold_aim) > 0.02:
+		Input.action_release("shoot")
+		push_error("Smoke aim peel: charge hold pose must still use host _compute_aim")
+		get_tree().quit(1)
+		return
+	# ShootCam seed / crosshair still call the host goal-plane name.
+	var aim_seeded: Vector3 = match_node._seed_shoot_goal_aim()
+	if absf(aim_seeded.z - (Court.HALF_LENGTH - 0.5)) > 0.05:
+		Input.action_release("shoot")
+		push_error("Smoke aim peel: ShootCam seed must still land on the Away goal plane")
+		get_tree().quit(1)
+		return
+	match_node._update_shoot_cam_and_crosshair()
+	for _aim_i in range(8):
+		await get_tree().physics_frame
+		if ball.carrier != aim_shooter:
+			ball.try_pickup(aim_shooter)
+			aim_shooter.has_ball = true
+			_smoke_snap_ball_to_carrier(ball)
+		match_node._charging = true
+		match_node._set_controlled(aim_shooter)
+		match_node._update_shoot_cam_and_crosshair()
+	var cam_aim: CameraRig = match_node.camera_rig
+	if cam_aim:
+		var desired_aim := cam_aim._shoot_desired_position(aim_shooter)
+		cam_aim.global_position = desired_aim
+		cam_aim.look_at(cam_aim.get_shoot_look(), Vector3.UP)
+		match_node._update_shoot_cam_and_crosshair()
+	var hud_aim := match_node.hud
+	if hud_aim == null or not hud_aim.has_method("is_goal_crosshair_visible") or not hud_aim.is_goal_crosshair_visible():
+		Input.action_release("shoot")
+		push_error("Smoke aim peel: shoot crosshair must still show while charging")
+		get_tree().quit(1)
+		return
+	var charge_ok := true
+	var cam_ok := true
+	# ShotPass / FakeDribble still call host _compute_aim.
+	if not match_node.has_method("_compute_aim"):
+		Input.action_release("shoot")
+		push_error("Smoke aim peel: ShotPass / FakeDribble host _compute_aim must stay")
+		get_tree().quit(1)
+		return
+	var pass_fake_ok := (
+		match_node.shot_pass != null
+		and match_node.shot_pass is ShotPassOrchestration
+		and match_node.fake_dribble != null
+		and match_node.fake_dribble is FakeDribbleOrchestration
+	)
+	if not pass_fake_ok:
+		Input.action_release("shoot")
+		push_error("Smoke aim peel: ShotPass / FakeDribble call sites must stay on host names")
+		get_tree().quit(1)
+		return
+	Input.action_release("shoot")
+	match_node._cancel_charge()
+	match_node._clear_shoot_goal_aim()
+	if match_node.controlled_player != stay_ctrl_aim or match_node.controlled_player.team_id != 0:
+		push_error("Smoke aim peel: aim extract must keep the same Home controlled player")
+		get_tree().quit(1)
+		return
+	var prior_freeze_aim_ok := (
+		match_node.freeze_reset_apply != null
+		and match_node.freeze_reset_apply is FreezeResetApply
+	)
+	var prior_shoot_aim_ok := match_node.shoot_cam != null and match_node.shoot_cam is ShootCamPresentation
+	var prior_charge_aim_ok := match_node.charge != null and match_node.charge is ChargeOrchestration
+	var prior_apply_aim_ok := match_node.control_apply != null and match_node.control_apply is ControlApply
+	if not prior_freeze_aim_ok or not prior_shoot_aim_ok or not prior_charge_aim_ok or not prior_apply_aim_ok:
+		push_error("Smoke aim peel: prior FreezeReset / ShootCam / Charge / ControlApply peels must stay")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke AimMath OK face=",
+		face_ok,
+		" mouse=",
+		mouse_ok,
+		" plane=",
+		plane_ok,
+		" charge=",
+		charge_ok,
+		" shoot_cam=",
+		cam_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
