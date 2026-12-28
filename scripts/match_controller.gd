@@ -34,6 +34,7 @@ class_name MatchController
 ## Control apply: ControlApply owns `_set_controlled` pad/highlight/AI/HUD apply + exclusion HUD/AI side effects (Arch / R7.2 peel).
 ## Freeze / reset apply: FreezeResetApply owns roster freeze flags + spawn reset (Arch §3 / R4.1 peel).
 ## Aim: AimMath owns face / mouse-on-court / goal-plane aim math (Arch §7 / CTRL-005 / R5.4 peel).
+## Shot / block traces: ShotBlockTraces owns shot ribbon, defender block nudge, block-hit trace (Arch §7 / R2.4 peel).
 ## Restart / control: RestartOrchestration + ControlHandoff (Arch peel) — ControlHandoff still picks; RestartOrchestration still owns freeze windows.
 ## AI: AiConfigure + match-scoped TacticalCoordinator stub (Arch §8).
 
@@ -48,7 +49,8 @@ const GOAL_SLOWMO_SCALE := RestartOrchestration.GOAL_SLOWMO_SCALE
 const KICKOFF_FREEZE := RestartOrchestration.KICKOFF_FREEZE
 const RESTART_FREEZE := RestartOrchestration.RESTART_FREEZE
 const PERIOD_BREAK_DELAY := RestartOrchestration.PERIOD_BREAK_DELAY
-const BLOCK_TRACE_LEN := 9.5
+## Forwarded to ShotBlockTraces so smoke / callers keep MatchController.* names.
+const BLOCK_TRACE_LEN := ShotBlockTraces.BLOCK_TRACE_LEN
 ## Soft-pass impulse band — forwarded to ShotPassOrchestration (smoke / callers keep names).
 const PASS_IMPULSE_MIN := ShotPassOrchestration.PASS_IMPULSE_MIN
 const PASS_IMPULSE_MAX := ShotPassOrchestration.PASS_IMPULSE_MAX
@@ -175,6 +177,8 @@ var control_apply: ControlApply
 var freeze_reset_apply: FreezeResetApply
 ## Face / mouse-on-court / goal-plane aim math (Arch §7 / CTRL-005 / R5.4 peel). Charge timing + shoot-cam stay.
 var aim_math: AimMath
+## Shot/block trace ribbon + defender block nudge + block-attempted trace (Arch §7 / R2.4 peel).
+var shot_block_traces: ShotBlockTraces
 ## Thin Team AI Director / Tactical Coordinator (Arch §8.3–8.4 / TEC-007).
 var tactics: TacticalCoordinator
 ## CTRL-008 lite — forwarded to MatchHudPresentation (smoke / callers keep names).
@@ -345,7 +349,13 @@ var _pass_soft_lock: Player:
 	set(value):
 		if craft:
 			craft.soft_lock = value
-var _block_trace: BlockTrace
+## Forwarded to ShotBlockTraces (smoke / callers keep `_block_trace`).
+var _block_trace: BlockTrace:
+	get:
+		return shot_block_traces.block_trace if shot_block_traces else null
+	set(value):
+		if shot_block_traces:
+			shot_block_traces.block_trace = value
 ## Wave 4: live 7 m ready window (taker must shoot before limit) — on MatchPlayState.
 var _seven_m_live: bool:
 	get:
@@ -465,6 +475,7 @@ func _init() -> void:
 	control_apply = ControlApply.new()
 	freeze_reset_apply = FreezeResetApply.new()
 	aim_math = AimMath.new()
+	shot_block_traces = ShotBlockTraces.new()
 	tactics = TacticalCoordinator.new()
 
 
@@ -539,6 +550,8 @@ func _ready() -> void:
 		freeze_reset_apply = FreezeResetApply.new()
 	if aim_math == null:
 		aim_math = AimMath.new()
+	if shot_block_traces == null:
+		shot_block_traces = ShotBlockTraces.new()
 	if tactics == null:
 		tactics = TacticalCoordinator.new()
 	# Wire Delayed queue into ActionPipeline (auto-enqueue stays off — zero feel).
@@ -571,6 +584,7 @@ func _ready() -> void:
 	control_apply.bind(self)
 	freeze_reset_apply.bind(self)
 	aim_math.bind(self)
+	shot_block_traces.bind(self)
 	_wire_goals()
 	_wire_rules()
 	_wire_save_events()
@@ -775,10 +789,10 @@ func _on_save_resolved(caught: bool, gk: Player) -> void:
 	simulation.record_save(gk, caught, gk.global_position)
 
 
+## Thin delegate — BlockTrace node setup lives on ShotBlockTraces (still a MatchController child).
 func _setup_block_trace() -> void:
-	_block_trace = BlockTrace.new()
-	_block_trace.name = "BlockTrace"
-	add_child(_block_trace)
+	_ensure_shot_block_traces()
+	shot_block_traces.setup_block_trace()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1328,63 +1342,28 @@ func _compute_aim(lob: bool = false) -> Vector3:
 	return aim_math.compute_aim(lob)
 
 
+## Thin delegate — shot ribbon lives on ShotBlockTraces (ShotPassOrchestration calls this host name).
 func _spawn_shot_trace(from: Vector3, aim: Vector3, lob: bool, jump_q: int) -> void:
-	if _block_trace == null:
-		return
-	var contested := _shot_path_contested(from, aim, controlled_player.team_id)
-	var len := BLOCK_TRACE_LEN * (0.85 if lob else 1.0)
-	if jump_q == 1:
-		len *= 1.05
-	_block_trace.show_shot(from, aim, len, contested)
+	_ensure_shot_block_traces()
+	shot_block_traces.spawn_shot_trace(from, aim, lob, jump_q)
 
 
+## Thin delegate — contested-lane read lives on ShotBlockTraces.
 func _shot_path_contested(from: Vector3, aim: Vector3, shooter_team: int) -> bool:
-	var dir := aim.normalized()
-	for p in _all_players():
-		if p.team_id == shooter_team or p.is_goalkeeper:
-			continue
-		var to_p: Vector3 = p.global_position + Vector3(0, 1.2, 0) - from
-		var along := to_p.dot(dir)
-		if along < 0.4 or along > BLOCK_TRACE_LEN:
-			continue
-		var closest := from + dir * along
-		if closest.distance_to(p.global_position + Vector3(0, 1.2, 0)) < 1.35:
-			return true
-	# GK in the lane also counts as contested.
-	var gk := _goalkeeper_for(1 - shooter_team)
-	if gk:
-		var to_gk: Vector3 = gk.global_position + Vector3(0, 1.0, 0) - from
-		var along_g := to_gk.dot(dir)
-		if along_g > 0.5 and along_g < BLOCK_TRACE_LEN + 4.0:
-			var closest_g := from + dir * along_g
-			if closest_g.distance_to(gk.global_position + Vector3(0, 1.0, 0)) < 2.2:
-				return true
-	return false
+	_ensure_shot_block_traces()
+	return shot_block_traces.shot_path_contested(from, aim, shooter_team)
 
 
+## Thin delegate — defender block nudge lives on ShotBlockTraces (ShotPassOrchestration calls this host name).
 func _nudge_defenders_to_block(shooter_team: int, from: Vector3, aim: Vector3) -> void:
-	var dir := aim.normalized()
-	for p in _all_players():
-		if p.team_id == shooter_team or p.is_goalkeeper or p.on_bench or p.excluded:
-			continue
-		var to_p: Vector3 = p.global_position + Vector3(0, 1.2, 0) - from
-		var along := to_p.dot(dir)
-		if along < 0.5 or along > 8.0:
-			continue
-		var closest := from + dir * along
-		if closest.distance_to(p.global_position + Vector3(0, 1.2, 0)) < 1.6:
-			p.raise_block(0.55)
+	_ensure_shot_block_traces()
+	shot_block_traces.nudge_defenders_to_block(shooter_team, from, aim)
 
 
+## Thin delegate — Player.block_attempted stays wired here; last-touch + hit ribbon live on ShotBlockTraces.
 func _on_block_attempted(blocker: Player, ball_ref: Ball, success: bool) -> void:
-	if blocker:
-		rules.last_touch_team_id = blocker.team_id
-	if not success or _block_trace == null or ball_ref == null:
-		return
-	var n := ball_ref.linear_velocity
-	if n.length_squared() < 0.01:
-		n = Vector3.UP
-	_block_trace.show_block_hit(ball_ref.global_position, n)
+	_ensure_shot_block_traces()
+	shot_block_traces.on_block_attempted(blocker, ball_ref, success)
 
 
 func _update_shot_hud() -> void:
@@ -1924,6 +1903,12 @@ func _ensure_aim_math() -> void:
 	if aim_math == null:
 		aim_math = AimMath.new()
 	aim_math.bind(self)
+
+
+func _ensure_shot_block_traces() -> void:
+	if shot_block_traces == null:
+		shot_block_traces = ShotBlockTraces.new()
+	shot_block_traces.bind(self)
 
 
 ## Thin delegate — kit-pack retint ownership lives on MatchMetaSideEffects.

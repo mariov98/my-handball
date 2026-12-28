@@ -9912,6 +9912,261 @@ func _ready() -> void:
 		" prior_peels=true"
 	)
 
+	# --- ShotBlockTraces (Arch §7 / R2.4 / R9.3 peel) ---
+	if not ResourceLoader.exists("res://scripts/gameplay/shot_block_traces.gd"):
+		push_error("Smoke trace peel: missing scripts/gameplay/shot_block_traces.gd")
+		get_tree().quit(1)
+		return
+	var sbt: ShotBlockTraces = match_node.shot_block_traces
+	if sbt == null or not (sbt is ShotBlockTraces):
+		push_error("Smoke trace peel: MatchController must own ShotBlockTraces")
+		get_tree().quit(1)
+		return
+	for host_name in [
+		"_setup_block_trace",
+		"_spawn_shot_trace",
+		"_shot_path_contested",
+		"_nudge_defenders_to_block",
+		"_on_block_attempted",
+	]:
+		if not match_node.has_method(host_name):
+			push_error("Smoke trace peel: MatchController must keep thin %s delegate" % host_name)
+			get_tree().quit(1)
+			return
+	var trace_node: BlockTrace = match_node._block_trace
+	if trace_node == null or trace_node != sbt.block_trace:
+		push_error("Smoke trace peel: host _block_trace must forward to ShotBlockTraces.block_trace")
+		get_tree().quit(1)
+		return
+	if trace_node.get_parent() != match_node or trace_node.name != "BlockTrace":
+		push_error("Smoke trace peel: BlockTrace node must stay a MatchController child named BlockTrace")
+		get_tree().quit(1)
+		return
+	if _smoke_count_named(match_node, "BlockTrace") != 1:
+		push_error("Smoke trace peel: exactly one BlockTrace node expected")
+		get_tree().quit(1)
+		return
+	if not is_equal_approx(MatchController.BLOCK_TRACE_LEN, 9.5) or not is_equal_approx(
+		ShotBlockTraces.BLOCK_TRACE_LEN, MatchController.BLOCK_TRACE_LEN
+	):
+		push_error("Smoke trace peel: BLOCK_TRACE_LEN must stay 9.5 on host + helper")
+		get_tree().quit(1)
+		return
+	_smoke_prepare_live(match_node, ball)
+	_smoke_clear_ball(ball)
+	Engine.time_scale = 1.0
+	var tr_shooter: Player = match_node._first_outfield(match_node._home_players)
+	var tr_mate: Player = null
+	for p in match_node._home_players:
+		if p != tr_shooter and not p.is_goalkeeper and not p.on_bench and not p.excluded:
+			tr_mate = p
+			break
+	var tr_away_of: Array[Player] = []
+	for p in match_node._away_players:
+		if not p.is_goalkeeper and not p.on_bench and not p.excluded:
+			tr_away_of.append(p)
+	var tr_gk: Player = match_node._goalkeeper_for(1)
+	if tr_shooter == null or tr_mate == null or tr_away_of.size() < 3 or tr_gk == null:
+		push_error("Smoke trace peel: Home shooter + mate, 3 Away outfielders, and Away GK required")
+		get_tree().quit(1)
+		return
+	for p in match_node._all_players():
+		p.ai_enabled = false
+		p.velocity = Vector3.ZERO
+		p._block_timer = 0.0
+	# Park every Away player (incl. bench) behind the shooter so only placed bodies sit in the lane.
+	var trace_park_i := 0
+	for p in match_node._away_players:
+		p.global_position = Vector3(-8.0 + float(trace_park_i) * 1.5, 0.0, -12.0)
+		trace_park_i += 1
+	tr_gk.global_position = Vector3(8.0, 0.0, Court.HALF_LENGTH - 1.0)
+	tr_mate.global_position = Vector3(6.0, 0.0, 0.0)
+	tr_shooter.global_position = Vector3(0.0, 0.0, 8.0)
+	tr_shooter.velocity = Vector3.ZERO
+	tr_shooter.on_bench = false
+	tr_shooter.excluded = false
+	tr_shooter.look_at(tr_shooter.global_position + Vector3(0.0, 0.0, 4.0), Vector3.UP)
+	match_node._set_controlled(tr_shooter)
+	var stay_ctrl_tr: Player = match_node.controlled_player
+	var tr_from: Vector3 = tr_shooter.global_position + Vector3(0, 1.2, 0)
+	var tr_aim := Vector3(0.0, 0.0, 1.0)
+	var lane_def: Player = tr_away_of[0]
+	var far_def: Player = tr_away_of[1]
+	var excl_def: Player = tr_away_of[2]
+	# Contested-lane read: empty lane / outfield in lane / GK in lane — host and helper agree.
+	var open_host: bool = match_node._shot_path_contested(tr_from, tr_aim, 0)
+	var open_helper: bool = sbt.shot_path_contested(tr_from, tr_aim, 0)
+	if open_host or open_helper:
+		push_error("Smoke trace peel: empty lane must stay uncontested")
+		get_tree().quit(1)
+		return
+	lane_def.global_position = Vector3(0.0, 0.0, 11.0)
+	if not match_node._shot_path_contested(tr_from, tr_aim, 0) or not sbt.shot_path_contested(tr_from, tr_aim, 0):
+		push_error("Smoke trace peel: defender in lane must stay contested")
+		get_tree().quit(1)
+		return
+	lane_def.global_position = Vector3(0.0, 0.0, 8.0 + MatchController.BLOCK_TRACE_LEN + 1.0)
+	if match_node._shot_path_contested(tr_from, tr_aim, 0):
+		push_error("Smoke trace peel: outfielder past BLOCK_TRACE_LEN must stay uncontested")
+		get_tree().quit(1)
+		return
+	lane_def.global_position = Vector3(-8.0, 0.0, -12.0)
+	tr_gk.global_position = Vector3(0.0, 0.0, Court.HALF_LENGTH - 1.0)
+	if not match_node._shot_path_contested(tr_from, tr_aim, 0):
+		push_error("Smoke trace peel: Away GK in lane must stay contested")
+		get_tree().quit(1)
+		return
+	tr_gk.global_position = Vector3(8.0, 0.0, Court.HALF_LENGTH - 1.0)
+	var contested_ok := true
+	# Shot ribbon: same length / thickness for flat, lob, and jump_q == 1.
+	trace_node.visible = false
+	match_node._spawn_shot_trace(tr_from, tr_aim, false, -1)
+	var tr_box := trace_node._mesh.mesh as BoxMesh
+	if not trace_node.visible or tr_box == null:
+		push_error("Smoke trace peel: _spawn_shot_trace must show the BlockTrace ribbon")
+		get_tree().quit(1)
+		return
+	if not is_equal_approx(tr_box.size.z, 9.5) or not is_equal_approx(tr_box.size.x, 0.07):
+		push_error("Smoke trace peel: flat open-lane ribbon must stay 9.5 long / 0.07 thick (got %s)" % tr_box.size)
+		get_tree().quit(1)
+		return
+	if not is_equal_approx(trace_node._life, BlockTrace.LIFE_S):
+		push_error("Smoke trace peel: shot ribbon life must stay BlockTrace.LIFE_S")
+		get_tree().quit(1)
+		return
+	lane_def.global_position = Vector3(0.0, 0.0, 11.0)
+	trace_node.visible = false
+	match_node._spawn_shot_trace(tr_from, tr_aim, true, 1)
+	if not trace_node.visible or not is_equal_approx(tr_box.size.z, 9.5 * 0.85 * 1.05) or not is_equal_approx(
+		tr_box.size.x, 0.11
+	):
+		push_error("Smoke trace peel: contested lob jump ribbon must stay 9.5*0.85*1.05 / 0.11 (got %s)" % tr_box.size)
+		get_tree().quit(1)
+		return
+	var trace_ok := true
+	# Defender block nudge: in-lane Away outfield only (not past 8 m, excluded, or own team).
+	far_def.global_position = Vector3(0.0, 0.0, 8.0 + 9.0)
+	excl_def.global_position = Vector3(0.0, 0.0, 10.0)
+	excl_def.excluded = true
+	tr_mate.global_position = Vector3(0.0, 0.0, 10.5)
+	for nudge_round in range(2):
+		for p in match_node._all_players():
+			p._block_timer = 0.0
+		if nudge_round == 0:
+			match_node._nudge_defenders_to_block(0, tr_from, tr_aim)
+		else:
+			sbt.nudge_defenders_to_block(0, tr_from, tr_aim)
+		if not is_equal_approx(lane_def._block_timer, 0.55):
+			excl_def.excluded = false
+			push_error("Smoke trace peel: in-lane defender must raise block for 0.55 s")
+			get_tree().quit(1)
+			return
+		if far_def._block_timer > 0.0 or excl_def._block_timer > 0.0 or tr_mate._block_timer > 0.0 or tr_gk._block_timer > 0.0:
+			excl_def.excluded = false
+			push_error("Smoke trace peel: far / excluded / own-team / GK must not raise block")
+			get_tree().quit(1)
+			return
+	excl_def.excluded = false
+	excl_def.global_position = Vector3(-5.0, 0.0, -12.0)
+	far_def.global_position = Vector3(-6.5, 0.0, -12.0)
+	tr_mate.global_position = Vector3(6.0, 0.0, 0.0)
+	var trace_nudge_ok := true
+	# Block-attempted: Player signal still wired to host; last touch + hit ribbon on success only.
+	if not lane_def.block_attempted.is_connected(match_node._on_block_attempted):
+		push_error("Smoke trace peel: Player.block_attempted must stay wired to host _on_block_attempted")
+		get_tree().quit(1)
+		return
+	ball.global_position = lane_def.global_position + Vector3(0.0, 1.4, -0.4)
+	ball.linear_velocity = Vector3(0.0, 2.0, -6.0)
+	match_node.rules.last_touch_team_id = 0
+	trace_node.visible = false
+	match_node._on_block_attempted(lane_def, ball, false)
+	if match_node.rules.last_touch_team_id != lane_def.team_id or trace_node.visible:
+		push_error("Smoke trace peel: failed block must set last touch but not show a hit ribbon")
+		get_tree().quit(1)
+		return
+	match_node.rules.last_touch_team_id = 0
+	match_node._on_block_attempted(lane_def, ball, true)
+	if match_node.rules.last_touch_team_id != lane_def.team_id or not trace_node.visible:
+		push_error("Smoke trace peel: successful block must set last touch + show hit ribbon")
+		get_tree().quit(1)
+		return
+	if not tr_box.size.is_equal_approx(Vector3(0.35, 0.35, 0.9)) or not is_equal_approx(
+		trace_node._life, BlockTrace.HIT_LIFE_S
+	):
+		push_error("Smoke trace peel: block-hit ribbon must stay 0.35×0.35×0.9 / HIT_LIFE_S")
+		get_tree().quit(1)
+		return
+	var block_hit_ok := true
+	# ShotPassOrchestration still calls host _spawn_shot_trace + _nudge_defenders_to_block on release.
+	_smoke_clear_ball(ball)
+	tr_shooter._pickup_block = 0.0
+	if not ball.try_pickup(tr_shooter):
+		push_error("Smoke trace peel: pickup failed")
+		get_tree().quit(1)
+		return
+	tr_shooter.has_ball = true
+	_smoke_snap_ball_to_carrier(ball)
+	match_node._set_controlled(tr_shooter)
+	match_node.aim_mode = MatchController.AimMode.FACE
+	match_node._clear_shoot_goal_aim()
+	for p in match_node._all_players():
+		p._block_timer = 0.0
+	trace_node.visible = false
+	match_node._try_shoot_charged(ShotCraft.CHARGE_TIME_S * 0.6)
+	if ball.carrier == tr_shooter:
+		push_error("Smoke trace peel: charged release must still launch the ball")
+		get_tree().quit(1)
+		return
+	if not trace_node.visible or lane_def._block_timer < 0.5:
+		push_error("Smoke trace peel: ShotPass release must still spawn the ribbon + nudge the in-lane defender")
+		get_tree().quit(1)
+		return
+	var shot_pass_ok := true
+	Engine.time_scale = 1.0
+	if match_node.camera_rig and match_node.camera_rig.is_shoot_cam_active():
+		match_node.camera_rig.end_shoot_cam(0.0)
+	if match_node.controlled_player != stay_ctrl_tr or match_node.controlled_player.team_id != 0:
+		push_error("Smoke trace peel: trace extract must keep the same Home controlled player")
+		get_tree().quit(1)
+		return
+	var prior_trace_peels_ok := (
+		match_node.aim_math != null
+		and match_node.aim_math is AimMath
+		and match_node.freeze_reset_apply != null
+		and match_node.freeze_reset_apply is FreezeResetApply
+		and match_node.control_apply != null
+		and match_node.control_apply is ControlApply
+		and match_node.shoot_cam != null
+		and match_node.shoot_cam is ShootCamPresentation
+		and match_node.charge != null
+		and match_node.charge is ChargeOrchestration
+		and match_node.shot_pass != null
+		and match_node.shot_pass is ShotPassOrchestration
+	)
+	if not prior_trace_peels_ok:
+		push_error("Smoke trace peel: prior AimMath / FreezeReset / ControlApply / ShootCam / Charge / ShotPass peels must stay")
+		get_tree().quit(1)
+		return
+	var prior_aim_face: Vector3 = match_node._compute_aim(false)
+	if prior_aim_face.distance_to(match_node.aim_math.compute_aim(false)) > 0.001:
+		push_error("Smoke trace peel: AimMath delegate must still match after trace peel")
+		get_tree().quit(1)
+		return
+	print(
+		"Smoke ShotBlockTraces OK contested=",
+		contested_ok,
+		" trace=",
+		trace_ok,
+		" nudge=",
+		trace_nudge_ok,
+		" block_hit=",
+		block_hit_ok,
+		" shot_pass=",
+		shot_pass_ok,
+		" prior_peels=true"
+	)
+
 	print("SMOKE_OK")
 	get_tree().quit(0)
 
