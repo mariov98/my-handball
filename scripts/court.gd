@@ -183,6 +183,27 @@ func _ready() -> void:
 	_build_scoreboard()
 
 
+## GFX-R2: wood maps + indoor HDR grade present (readability still gated by smoke).
+func has_look_presentation() -> bool:
+	var wood := find_child("CourtWood", true, false) as MeshInstance3D
+	if wood == null or not (wood.material_override is ORMMaterial3D):
+		return false
+	var wood_mat := wood.material_override as ORMMaterial3D
+	if wood_mat.albedo_texture == null or wood_mat.orm_texture == null or not wood_mat.normal_enabled:
+		return false
+	var env_node := get_node_or_null("WorldEnvironment") as WorldEnvironment
+	if env_node == null or env_node.environment == null:
+		return false
+	var environment := env_node.environment
+	return (
+		environment.tonemap_mode == Environment.TONE_MAPPER_ACES
+		and environment.glow_enabled
+		and environment.adjustment_enabled
+		and environment.adjustment_color_correction != null
+		and find_child("FloodFixture", true, false) != null
+	)
+
+
 ## GFX-M4 readiness: indoor shell + stands + ads + scoreboard + hall floods.
 func has_arena_presentation() -> bool:
 	return (
@@ -234,10 +255,7 @@ func _build_floor() -> void:
 	hall_box.size = Vector3(HALL_HALF_X * 2.0, 0.4, HALL_HALF_Z * 2.0)
 	hall_mesh.mesh = hall_box
 	hall_mesh.position = Vector3(0, -0.2, 0)
-	var apron := StandardMaterial3D.new()
-	apron.albedo_color = Color(0.27, 0.29, 0.32)
-	apron.roughness = 0.88
-	hall_mesh.material_override = apron
+	hall_mesh.material_override = PbrLibrary.hall_concrete(Color(0.34, 0.36, 0.39))
 	hall_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(hall_mesh)
 
@@ -255,11 +273,7 @@ func _build_floor() -> void:
 	wood_box.size = Vector3(HALF_WIDTH * 2.0, 0.016, HALF_LENGTH * 2.0)
 	wood.mesh = wood_box
 	wood.position = Vector3(0, 0.008, 0)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.62, 0.42, 0.26)
-	mat.roughness = 0.55
-	mat.metallic = 0.0
-	wood.material_override = mat
+	wood.material_override = PbrLibrary.court_wood()
 	body.add_child(wood)
 
 	# Goal-area wash follows the same D as the line and the collision test.
@@ -608,18 +622,17 @@ func _build_goal(origin: Vector3, owner_team_id: int) -> void:
 	goal_root.position = origin
 	add_child(goal_root)
 
-	# Classic handball red posts + white net (unshaded posts stay red under OpenGL3).
-	var post_mat := StandardMaterial3D.new()
-	post_mat.albedo_color = Color(0.92, 0.08, 0.08)
-	post_mat.metallic = 0.0
-	post_mat.roughness = 0.55
-	post_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	# Painted red posts + white net. Posts stay bright; a little emission keeps
+	# the 3×2 frame readable under indoor floods without going unshaded.
+	var post_mat := PbrLibrary.painted(Color(0.92, 0.10, 0.10), 0.9)
+	post_mat.emission_enabled = true
+	post_mat.emission = Color(0.55, 0.04, 0.04)
+	post_mat.emission_energy_multiplier = 0.18
 	var net_mat := StandardMaterial3D.new()
 	net_mat.albedo_color = Color(0.92, 0.94, 0.97, 0.32)
 	net_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	net_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	net_mat.roughness = 0.9
-	net_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	var facing := 1.0 if owner_team_id == 0 else -1.0
 	# Posts + crossbar (slightly thicker for readability)
@@ -674,73 +687,50 @@ func _add_goal_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -
 
 
 func _build_lights() -> void:
+	PbrLibrary.ensure()
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
-	# Steep hall key — keep mid-court readable without a muddy wood wash.
-	sun.rotation_degrees = Vector3(-72, 18, 0)
-	sun.light_energy = 0.95
-	sun.light_color = Color(1.0, 0.98, 0.94)
-	sun.shadow_enabled = true
-	sun.shadow_opacity = 0.55
+	ArenaLook.configure_key(sun)
 	add_child(sun)
 
 	# Soft fill so away-side players don't flatten into the wood.
 	var fill := DirectionalLight3D.new()
 	fill.name = "Fill"
-	fill.rotation_degrees = Vector3(-42, -155, 0)
-	fill.light_energy = 0.42
-	fill.light_color = Color(0.78, 0.84, 0.95)
-	fill.shadow_enabled = false
+	ArenaLook.configure_fill(fill)
 	add_child(fill)
 
 	var env := WorldEnvironment.new()
 	env.name = "WorldEnvironment"
 	var environment := Environment.new()
-	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color(0.045, 0.05, 0.065)
-	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color(0.62, 0.63, 0.66)
-	environment.ambient_light_energy = 0.58
-	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
-	# Glow is Forward+/Mobile only — skip so OpenGL3 smoke stays clean.
+	ArenaLook.apply_environment(environment)
 	env.environment = environment
 	add_child(env)
+	ArenaLook.add_court_probe(self)
 
 	# Low curb + taller advertising placeholders (GFX-M4).
 	_add_boards()
 	_add_advertising_boards()
 
 	# Ceiling floods — center + wing offsets so mid-court stays bright.
+	var flood_i := 0
 	for z in [-16.0, -5.0, 6.0, 16.0]:
 		for x in [-6.5, 0.0, 6.5]:
 			var spot := SpotLight3D.new()
-			spot.name = "HallSpot"
-			spot.position = Vector3(x, 13.2, z)
-			spot.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-			spot.light_color = Color(1.0, 0.97, 0.92)
-			spot.light_energy = 3.6 if x == 0.0 else 2.4
-			spot.spot_range = 22.0
-			spot.spot_angle = 48.0 if x == 0.0 else 42.0
-			spot.shadow_enabled = false
+			spot.name = "HallSpot" if flood_i == 0 else "HallSpot_%d" % flood_i
+			ArenaLook.configure_flood(spot, x, z)
 			add_child(spot)
+			ArenaLook.add_flood_fixture(self, x, z, flood_i)
+			flood_i += 1
 
 
 func _build_hall_shell() -> void:
 	var hall := Node3D.new()
 	hall.name = "Hall"
 	add_child(hall)
-	var wall_mat := StandardMaterial3D.new()
-	wall_mat.albedo_color = Color(0.14, 0.16, 0.19)
-	wall_mat.roughness = 0.92
-	var trim_mat := StandardMaterial3D.new()
-	trim_mat.albedo_color = Color(0.22, 0.24, 0.28)
-	trim_mat.roughness = 0.85
-	var ceil_mat := StandardMaterial3D.new()
-	ceil_mat.albedo_color = Color(0.08, 0.09, 0.11)
-	ceil_mat.roughness = 0.95
-	var beam_mat := StandardMaterial3D.new()
-	beam_mat.albedo_color = Color(0.18, 0.19, 0.22)
-	beam_mat.roughness = 0.8
+	var wall_mat := PbrLibrary.hall_concrete(Color(0.20, 0.22, 0.26))
+	var trim_mat := PbrLibrary.hall_concrete(Color(0.30, 0.32, 0.36))
+	var ceil_mat := PbrLibrary.hall_concrete(Color(0.12, 0.13, 0.16))
+	var beam_mat := PbrLibrary.metal(Color(0.28, 0.29, 0.32))
 	var hx := HALL_HALF_X
 	var hz := HALL_HALF_Z
 	var h := HALL_HEIGHT
@@ -785,18 +775,10 @@ func _build_team_bench(parent: Node3D, team_id: int) -> void:
 	var length := z_max - z_min
 	var z_mid := (z_min + z_max) * 0.5
 	var x := side * BENCH_X
-	var seat_mat := StandardMaterial3D.new()
-	seat_mat.albedo_color = Color(0.45, 0.32, 0.18)
-	seat_mat.roughness = 0.7
-	var back_mat := StandardMaterial3D.new()
-	back_mat.albedo_color = Color(0.24, 0.17, 0.11)
-	back_mat.roughness = 0.72
-	var stripe_mat := StandardMaterial3D.new()
-	stripe_mat.albedo_color = Color(0.15, 0.38, 0.78) if team_id == 0 else Color(0.78, 0.18, 0.16)
-	stripe_mat.roughness = 0.55
-	var leg_mat := StandardMaterial3D.new()
-	leg_mat.albedo_color = Color(0.16, 0.16, 0.18)
-	leg_mat.roughness = 0.6
+	var seat_mat := PbrLibrary.leather(Color(0.48, 0.34, 0.20))
+	var back_mat := PbrLibrary.leather(Color(0.28, 0.20, 0.13))
+	var stripe_mat := PbrLibrary.painted(Color(0.15, 0.38, 0.78) if team_id == 0 else Color(0.78, 0.18, 0.16))
+	var leg_mat := PbrLibrary.metal(Color(0.22, 0.22, 0.24))
 	# Seat top at 0.44 m. Backrest sits behind the hips so the kit does not merge into the rail.
 	_add_hall_box(parent, Vector3(0.42, 0.08, length), Vector3(x, 0.40, z_mid), seat_mat)
 	var back_x := x + side * 0.26
@@ -811,15 +793,9 @@ func _add_boards() -> void:
 	var boards := Node3D.new()
 	boards.name = "Boards"
 	add_child(boards)
-	var home_mat := StandardMaterial3D.new()
-	home_mat.albedo_color = Color(0.15, 0.32, 0.72)
-	home_mat.roughness = 0.75
-	var away_mat := StandardMaterial3D.new()
-	away_mat.albedo_color = Color(0.72, 0.18, 0.16)
-	away_mat.roughness = 0.75
-	var side_mat := StandardMaterial3D.new()
-	side_mat.albedo_color = Color(0.72, 0.74, 0.76)
-	side_mat.roughness = 0.8
+	var home_mat := PbrLibrary.painted(Color(0.15, 0.32, 0.72))
+	var away_mat := PbrLibrary.painted(Color(0.72, 0.18, 0.16))
+	var side_mat := PbrLibrary.painted(Color(0.72, 0.74, 0.76))
 	# Low team strips behind each goal, and a curb outside the sideline (benches sit beyond it).
 	_add_line_box(boards, Vector3(HALF_WIDTH * 2.0 + 0.6, 0.45, 0.1), Vector3(0, 0.24, -HALF_LENGTH - 0.55), home_mat)
 	_add_line_box(boards, Vector3(HALF_WIDTH * 2.0 + 0.6, 0.45, 0.1), Vector3(0, 0.24, HALF_LENGTH + 0.55), away_mat)
@@ -863,10 +839,7 @@ func _add_ad_run(parent: Node3D, along_sideline: bool, side: float, colors: Arra
 				z += panel_w + gap
 				i += 1
 				continue
-			var mat := StandardMaterial3D.new()
-			mat.albedo_color = colors[i % colors.size()]
-			mat.roughness = 0.62
-			mat.metallic = 0.08
+			var mat := PbrLibrary.plastic(colors[i % colors.size()])
 			_add_hall_box(parent, Vector3(panel_d, panel_h, panel_w), Vector3(x, panel_h * 0.5 + 0.08, z), mat)
 			z += panel_w + gap
 			i += 1
@@ -875,10 +848,7 @@ func _add_ad_run(parent: Node3D, along_sideline: bool, side: float, colors: Arra
 		var x := -HALF_WIDTH + 1.4
 		var i := 0
 		while x < HALF_WIDTH - 1.4:
-			var mat := StandardMaterial3D.new()
-			mat.albedo_color = colors[(i + 2) % colors.size()]
-			mat.roughness = 0.62
-			mat.metallic = 0.08
+			var mat := PbrLibrary.plastic(colors[(i + 2) % colors.size()])
 			_add_hall_box(parent, Vector3(panel_w, panel_h, panel_d), Vector3(x, panel_h * 0.5 + 0.08, z), mat)
 			x += panel_w + gap
 			i += 1
@@ -889,18 +859,10 @@ func _build_stands() -> void:
 	var stands := Node3D.new()
 	stands.name = "Stands"
 	add_child(stands)
-	var seat_mat := StandardMaterial3D.new()
-	seat_mat.albedo_color = Color(0.16, 0.18, 0.22)
-	seat_mat.roughness = 0.88
-	var riser_mat := StandardMaterial3D.new()
-	riser_mat.albedo_color = Color(0.2, 0.22, 0.26)
-	riser_mat.roughness = 0.9
-	var accent_home := StandardMaterial3D.new()
-	accent_home.albedo_color = Color(0.14, 0.34, 0.72)
-	accent_home.roughness = 0.7
-	var accent_away := StandardMaterial3D.new()
-	accent_away.albedo_color = Color(0.72, 0.18, 0.16)
-	accent_away.roughness = 0.7
+	var seat_mat := PbrLibrary.plastic(Color(0.18, 0.20, 0.24))
+	var riser_mat := PbrLibrary.hall_concrete(Color(0.24, 0.26, 0.30))
+	var accent_home := PbrLibrary.painted(Color(0.14, 0.34, 0.72))
+	var accent_away := PbrLibrary.painted(Color(0.72, 0.18, 0.16))
 	# Long-side tiers outside the apron (leave floor for benches).
 	_add_stand_bank(stands, true, -1.0, seat_mat, riser_mat, accent_home)
 	_add_stand_bank(stands, true, 1.0, seat_mat, riser_mat, accent_away)
@@ -951,22 +913,19 @@ func _build_scoreboard() -> void:
 	board.name = "Scoreboard"
 	board.position = Vector3(0.0, 11.2, 0.0)
 	add_child(board)
-	var frame_mat := StandardMaterial3D.new()
-	frame_mat.albedo_color = Color(0.08, 0.09, 0.11)
-	frame_mat.roughness = 0.7
+	var frame_mat := PbrLibrary.metal(Color(0.10, 0.11, 0.13))
 	var screen_mat := StandardMaterial3D.new()
 	screen_mat.albedo_color = Color(0.05, 0.07, 0.1)
-	screen_mat.roughness = 0.45
+	screen_mat.roughness = 0.28
+	screen_mat.metallic = 0.15
 	screen_mat.emission_enabled = true
 	screen_mat.emission = Color(0.08, 0.12, 0.18)
-	screen_mat.emission_energy_multiplier = 0.55
+	screen_mat.emission_energy_multiplier = 0.7
 	_add_hall_box(board, Vector3(6.4, 2.2, 0.55), Vector3.ZERO, frame_mat)
 	_add_hall_box(board, Vector3(5.9, 1.7, 0.12), Vector3(0.0, 0.0, 0.28), screen_mat)
 	_add_hall_box(board, Vector3(5.9, 1.7, 0.12), Vector3(0.0, 0.0, -0.28), screen_mat)
 	# Suspension rods to the roof.
-	var rod_mat := StandardMaterial3D.new()
-	rod_mat.albedo_color = Color(0.25, 0.26, 0.28)
-	rod_mat.roughness = 0.55
+	var rod_mat := PbrLibrary.metal(Color(0.32, 0.33, 0.36))
 	_add_hall_box(board, Vector3(0.08, 5.5, 0.08), Vector3(-2.4, 3.8, 0.0), rod_mat)
 	_add_hall_box(board, Vector3(0.08, 5.5, 0.08), Vector3(2.4, 3.8, 0.0), rod_mat)
 

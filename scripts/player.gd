@@ -259,9 +259,9 @@ var _face_plate: MeshInstance3D
 var _head_region: Area3D
 var _save_area: Area3D
 var _block_area: Area3D
-var _body_mat: StandardMaterial3D
-var _skin_mat: StandardMaterial3D
-var _hair_mat: StandardMaterial3D
+var _body_mat: BaseMaterial3D
+var _skin_mat: BaseMaterial3D
+var _hair_mat: BaseMaterial3D
 var _body_parts_ready: bool = false
 ## Optional legacy sit mesh — hidden; seated pose uses modular legs/torso.
 var _bench_visual: Node3D
@@ -3259,38 +3259,26 @@ func _apply_team_material() -> void:
 		_skinned.set_jersey_number(jersey_number())
 	if _mesh == null:
 		return
-	# Kit torso — matte fabric, no robot glow.
-	_body_mat = StandardMaterial3D.new()
-	_body_mat.albedo_color = body_color
-	_body_mat.roughness = 0.62
-	_body_mat.metallic = 0.0
-	_body_mat.emission_enabled = false
+	# Kit torso — fabric PBR, no robot glow. Colour stays on albedo.
+	_body_mat = PbrLibrary.fabric(body_color)
 	_mesh.material_override = _body_mat
 
-	_skin_mat = StandardMaterial3D.new()
-	_skin_mat.albedo_color = Color(0.82, 0.62, 0.48)
-	_skin_mat.roughness = 0.74
-	_skin_mat.emission_enabled = false
+	_skin_mat = PbrLibrary.skin(Color(0.82, 0.62, 0.48))
 	for part in [_arm_l, _arm_r, _forearm_l, _forearm_r, _hand_l, _hand_r, _head]:
 		if part:
 			part.material_override = _skin_mat
 	if _face_plate:
-		var face_mat := StandardMaterial3D.new()
 		# Darker plate so face orientation reads from the 3/4 camera.
-		face_mat.albedo_color = Color(0.45, 0.28, 0.20)
-		face_mat.roughness = 0.65
-		_face_plate.material_override = face_mat
+		_face_plate.material_override = PbrLibrary.skin(Color(0.45, 0.28, 0.20))
 
 	# Hair uses its own material — never kit color (R1.1).
-	_hair_mat = StandardMaterial3D.new()
 	var hair_colors := [
 		Color(0.12, 0.09, 0.07),
 		Color(0.35, 0.22, 0.10),
 		Color(0.55, 0.42, 0.22),
 		Color(0.18, 0.18, 0.20),
 	]
-	_hair_mat.albedo_color = hair_colors[abs(player_index) % hair_colors.size()]
-	_hair_mat.roughness = 0.85
+	_hair_mat = PbrLibrary.hair(hair_colors[abs(player_index) % hair_colors.size()])
 	if _hair and hair_style() != HairStyle.BALD:
 		_hair.material_override = _hair_mat
 		_hair.visible = true
@@ -3299,22 +3287,17 @@ func _apply_team_material() -> void:
 
 	var stripe := _upper_body.get_node_or_null("ChestStripe") as MeshInstance3D if _upper_body else null
 	if stripe:
-		var stripe_mat := StandardMaterial3D.new()
-		stripe_mat.albedo_color = Color(0.95, 0.95, 0.97) if not is_goalkeeper else Color(0.15, 0.15, 0.18)
-		stripe_mat.roughness = 0.55
-		stripe.material_override = stripe_mat
+		stripe.material_override = PbrLibrary.fabric(
+			Color(0.95, 0.95, 0.97) if not is_goalkeeper else Color(0.15, 0.15, 0.18)
+		)
 
 	# Kit sleeves on shoulders; socks darker kit.
-	var sleeve_mat := StandardMaterial3D.new()
-	sleeve_mat.albedo_color = body_color.lightened(0.06)
-	sleeve_mat.roughness = 0.58
+	var sleeve_mat := PbrLibrary.fabric(body_color.lightened(0.06))
 	for shoulder_name in ["ShoulderL", "ShoulderR"]:
 		var sh := _upper_body.get_node_or_null(shoulder_name) as MeshInstance3D if _upper_body else null
 		if sh:
 			sh.material_override = sleeve_mat
-	var sock_mat := StandardMaterial3D.new()
-	sock_mat.albedo_color = body_color.darkened(0.35)
-	sock_mat.roughness = 0.7
+	var sock_mat := PbrLibrary.fabric(body_color.darkened(0.35), 1.05)
 	for sock_name in ["SockL", "SockR"]:
 		var sock := find_child(sock_name, true, false) as MeshInstance3D
 		if sock:
