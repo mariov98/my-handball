@@ -8,6 +8,9 @@ class_name SkinnedPlayerVisual
 ## GFX-M3: catch / pass / shoot / dribble synced to gameplay events; throw overlay
 ## seeks Shoot_OneHanded to craft phases. ANM-007 — simulation owns success.
 ## GFX-M5: Shirt/Pants surface tint + jersey numbers (Label3D on Torso).
+## GFX-R1: SkeletonModifier3D layers after the AnimationPlayer — phase-synced
+## Walk/Run blend with upper/lower split, balance lean + stagger + head look,
+## foot planting IK, and hand–ball IK (scripts/visuals/body/).
 ## No dedicated GK dive/ready clips in pack — modular GK proxies remain.
 
 const CHARACTER_SCENE := "res://assets/characters/CHR_Player_Base.glb"
@@ -87,6 +90,17 @@ var _throw_overlay_active: bool = false
 var _catch_overlay_t: float = 0.0
 var _throw_phase: int = PHASE_IDLE
 var _gait: String = "Idle" ## Idle | Walk | Run | Sprint | Jump | Land | Throw | Catch | Dribble | Sit
+var _force_idle: bool = false
+var _use_carry: bool = false
+## Foot bone height above the mesh sole / Idle foot bone height (skeleton units).
+var _sole_offset: float = 0.04
+var _stand_foot_y: float = 0.02
+## Mesh instance id → lowest bind-pose vertex y (shared CHR mesh across the roster).
+static var _lowest_vertex_cache: Dictionary = {}
+var _locomotion_layer: LocomotionBlendLayer
+var _balance_layer: BalanceLayer
+var _foot_plant: FootPlantIK
+var _hand_ik: HandBallIK
 
 
 func setup() -> void:
@@ -110,26 +124,104 @@ func setup() -> void:
 		_gait = "Idle"
 
 
+## Scales so the Idle head bone sits at TARGET_HEAD_Y and Idle soles sit on y=0.
+## (Planting the Foot bone itself at 0 left soles ~6 cm under the court.)
 func _apply_metric_scale() -> void:
 	if _skeleton == null:
 		return
 	var head_idx := _skeleton.find_bone("Head")
-	if head_idx < 0:
+	var foot_idx := _skeleton.find_bone("Foot.L")
+	if head_idx < 0 or foot_idx < 0:
 		_model.scale = Vector3.ONE * 0.57
 		return
 	var head_y := _skeleton.get_bone_global_pose(head_idx).origin.y
-	var s := TARGET_HEAD_Y / maxf(head_y, 0.01)
+	_stand_foot_y = _skeleton.get_bone_global_pose(foot_idx).origin.y
+	if _anim and _anim.has_animation(ANIM_IDLE):
+		var idle := _anim.get_animation(ANIM_IDLE)
+		head_y = ClipSampler.sample_global(idle, _skeleton, head_idx, 0.0).origin.y
+		_stand_foot_y = ClipSampler.sample_global(idle, _skeleton, foot_idx, 0.0).origin.y
+	_sole_offset = _measure_sole_offset(foot_idx)
+	var sole_y := _stand_foot_y - _sole_offset
+	var s := TARGET_HEAD_Y / maxf(head_y - sole_y, 0.01)
 	_model.scale = Vector3.ONE * s
-	# Plant feet near y=0 using scaled mesh bounds when available.
-	if _body_mesh:
-		var aabb: AABB = _body_mesh.get_aabb()
-		# Mesh AABB is oversized on this pack; nudge by foot bone instead.
-		var foot_idx := _skeleton.find_bone("Foot.L")
-		if foot_idx >= 0:
-			var foot_y := _skeleton.get_bone_global_pose(foot_idx).origin.y * s
-			_model.position.y = -foot_y
-		else:
-			_model.position.y = -aabb.position.y * s
+	_model.position.y = -sole_y * s
+
+
+## Foot bone height above the lowest bind-pose vertex (skeleton units).
+func _measure_sole_offset(foot_idx: int) -> float:
+	if _body_mesh == null or _body_mesh.mesh == null or _body_mesh.skin == null:
+		return _sole_offset
+	var skin := _body_mesh.skin
+	var foot_bind_y := INF
+	for i in skin.get_bind_count():
+		if skin.get_bind_name(i) == _skeleton.get_bone_name(foot_idx):
+			foot_bind_y = skin.get_bind_pose(i).affine_inverse().origin.y
+			break
+	if foot_bind_y == INF:
+		return _sole_offset
+	var mesh := _body_mesh.mesh
+	var key := mesh.get_instance_id()
+	if not _lowest_vertex_cache.has(key):
+		var lowest := INF
+		for surf in mesh.get_surface_count():
+			for v in mesh.surface_get_arrays(surf)[Mesh.ARRAY_VERTEX]:
+				lowest = minf(lowest, v.y)
+		_lowest_vertex_cache[key] = lowest
+	var lowest_y: float = _lowest_vertex_cache[key]
+	if lowest_y == INF:
+		return _sole_offset
+	return maxf(0.0, foot_bind_y - lowest_y)
+
+
+## Skeletal post-animation layers, in order: locomotion blend → balance →
+## foot plant → hand–ball IK (hands solve against the final pelvis height).
+func install_body_layers(motion: BodyMotion) -> void:
+	if _skeleton == null or _anim == null or _locomotion_layer != null:
+		return
+	_locomotion_layer = LocomotionBlendLayer.new()
+	_locomotion_layer.name = "LocomotionBlendLayer"
+	_locomotion_layer.configure(self, _anim, motion)
+	_skeleton.add_child(_locomotion_layer)
+	_balance_layer = BalanceLayer.new()
+	_balance_layer.name = "BalanceLayer"
+	_balance_layer.configure(self, motion)
+	_skeleton.add_child(_balance_layer)
+	_foot_plant = FootPlantIK.new()
+	_foot_plant.name = "FootPlantIK"
+	_foot_plant.configure(motion, _sole_offset, _stand_foot_y)
+	_skeleton.add_child(_foot_plant)
+	_hand_ik = HandBallIK.new()
+	_hand_ik.name = "HandBallIK"
+	_hand_ik.configure(self, motion)
+	_skeleton.add_child(_hand_ik)
+
+
+func locomotion_layer() -> LocomotionBlendLayer:
+	return _locomotion_layer
+
+
+func balance_layer() -> BalanceLayer:
+	return _balance_layer
+
+
+func foot_plant() -> FootPlantIK:
+	return _foot_plant
+
+
+func hand_ik() -> HandBallIK:
+	return _hand_ik
+
+
+func sole_offset() -> float:
+	return _sole_offset
+
+
+func locomotion_forced_idle() -> bool:
+	return _force_idle
+
+
+func locomotion_uses_carry() -> bool:
+	return _use_carry
 
 
 func _ensure_hand_ball_attach() -> void:
@@ -332,6 +424,8 @@ func set_locomotion(
 	dribbling: bool = false
 ) -> void:
 	_sync_number_transforms()
+	_force_idle = force_idle
+	_use_carry = carrying and not dribbling
 	if _anim == null:
 		return
 	if force_idle:
@@ -469,6 +563,7 @@ func clear_catch_overlay() -> void:
 
 
 func play_sit() -> void:
+	_force_idle = true
 	if _anim == null or not _anim.has_animation(ANIM_SIT):
 		_clear_action_overlays()
 		_play(ANIM_IDLE, 0.2)
