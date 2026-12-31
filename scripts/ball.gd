@@ -411,12 +411,9 @@ func _apply_presentation_material() -> void:
 	var mesh := get_node_or_null("MeshInstance3D") as MeshInstance3D
 	if mesh == null:
 		return
-	var mat := StandardMaterial3D.new()
-	# Classic handball orange — unshaded so it stays vivid under OpenGL3/llvmpipe.
-	mat.albedo_color = Color(0.98, 0.38, 0.05)
-	mat.roughness = 0.4
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mesh.material_override = mat
+	# Shaded PBR handball: pebble + panel maps, modest emission so orange stays
+	# readable under indoor floods and OpenGL3 smoke.
+	mesh.material_override = PbrLibrary.ball()
 	# Dark seam band for silhouette readability (engine primitives only).
 	if get_node_or_null("SeamBand") == null:
 		var band := MeshInstance3D.new()
@@ -427,6 +424,6 @@ func _apply_presentation_material() -> void:
 		band.mesh = torus
 		var seam := StandardMaterial3D.new()
 		seam.albedo_color = Color(0.1, 0.06, 0.04)
-		seam.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		seam.roughness = 0.7
 		band.material_override = seam
 		add_child(band)

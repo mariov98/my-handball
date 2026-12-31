@@ -11,6 +11,7 @@ class_name SkinnedPlayerVisual
 ## GFX-R1: SkeletonModifier3D layers after the AnimationPlayer — phase-synced
 ## Walk/Run blend with upper/lower split, balance lean + stagger + head look,
 ## foot planting IK, and hand–ball IK (scripts/visuals/body/).
+## GFX-R2: fabric / skin / hair PBR maps; kit colour stays on albedo.
 ## No dedicated GK dive/ready clips in pack — modular GK proxies remain.
 
 const CHARACTER_SCENE := "res://assets/characters/CHR_Player_Base.glb"
@@ -74,9 +75,9 @@ var _anim: AnimationPlayer
 var _body_mesh: MeshInstance3D
 var _hand_attach: BoneAttachment3D
 var ball_attach: Marker3D
-var _shirt_mat: StandardMaterial3D
-var _pants_mat: StandardMaterial3D
-var _belt_mat: StandardMaterial3D
+var _shirt_mat: ORMMaterial3D
+var _pants_mat: ORMMaterial3D
+var _belt_mat: ORMMaterial3D
 var _kit_color: Color = Color(0.12, 0.42, 0.92)
 var _shorts_color: Color = Color(0.08, 0.22, 0.55)
 var _jersey_number: int = 0
@@ -118,6 +119,7 @@ func setup() -> void:
 	_body_mesh = _model.find_child("Body", true, false) as MeshInstance3D
 	_apply_metric_scale()
 	_ensure_hand_ball_attach()
+	_apply_body_pbr()
 	if _anim:
 		_anim.active = true
 		_play(ANIM_IDLE, 0.0)
@@ -258,6 +260,26 @@ func hand_node() -> Node3D:
 	return _hand_attach
 
 
+## Skin / face / hair keep authored colours; add procedural PBR maps only.
+func _apply_body_pbr() -> void:
+	if _body_mesh == null or _body_mesh.mesh == null:
+		return
+	_override_surface_pbr(SURF_SKIN, false)
+	_override_surface_pbr(SURF_FACE, false)
+	_override_surface_pbr(SURF_HAIR, true)
+
+
+func _override_surface_pbr(surface: int, is_hair: bool) -> void:
+	if surface < 0 or surface >= _body_mesh.get_surface_override_material_count():
+		return
+	var src := _body_mesh.get_active_material(surface)
+	var col := Color(0.82, 0.62, 0.48) if not is_hair else Color(0.12, 0.09, 0.07)
+	if src is BaseMaterial3D:
+		col = (src as BaseMaterial3D).albedo_color
+	var mat := PbrLibrary.hair(col) if is_hair else PbrLibrary.skin(col)
+	_body_mesh.set_surface_override_material(surface, mat)
+
+
 ## Home/Away kit colours on Shirt/Pants surfaces (Skin/Face/Hair untouched).
 ## `shorts` empty → darkened primary. Keeps skeleton / clips / HandR intact.
 func apply_kit_tint(kit: Color, shorts: Color = Color(0, 0, 0, 0)) -> void:
@@ -269,17 +291,11 @@ func apply_kit_tint(kit: Color, shorts: Color = Color(0, 0, 0, 0)) -> void:
 	else:
 		_shorts_color = shorts
 	if _shirt_mat == null:
-		_shirt_mat = StandardMaterial3D.new()
-		_shirt_mat.roughness = 0.58
-		_shirt_mat.metallic = 0.0
+		_shirt_mat = PbrLibrary.fabric(Color.WHITE, 1.0)
 	if _pants_mat == null:
-		_pants_mat = StandardMaterial3D.new()
-		_pants_mat.roughness = 0.62
-		_pants_mat.metallic = 0.0
+		_pants_mat = PbrLibrary.fabric(Color.WHITE, 1.05)
 	if _belt_mat == null:
-		_belt_mat = StandardMaterial3D.new()
-		_belt_mat.roughness = 0.7
-		_belt_mat.metallic = 0.05
+		_belt_mat = PbrLibrary.leather(Color.WHITE)
 	# Prefer saturated team hue; slight fabric wash so lighting still reads.
 	_shirt_mat.albedo_color = kit.lerp(Color(0.88, 0.86, 0.82), 0.12)
 	_pants_mat.albedo_color = _shorts_color.lerp(Color(0.55, 0.52, 0.48), 0.18)
@@ -316,6 +332,15 @@ func shirt_albedo() -> Color:
 	if _shirt_mat:
 		return _shirt_mat.albedo_color
 	return _kit_color
+
+
+func shirt_has_pbr() -> bool:
+	return (
+		_shirt_mat != null
+		and _shirt_mat.albedo_texture != null
+		and _shirt_mat.orm_texture != null
+		and _shirt_mat.normal_enabled
+	)
 
 
 func has_jersey_number() -> bool:

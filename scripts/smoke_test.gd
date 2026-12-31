@@ -3233,6 +3233,11 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 
+	# --- GFX-R2: procedural PBR + indoor lighting + HDR/grading; readability kept ---
+	if not _smoke_gfx_r2(match_node, arena_court, ball, home_out):
+		get_tree().quit(1)
+		return
+
 	# --- Wave 2: throw & jump motion (pass / shoot / jump pass / jump shot / wing) ---
 	_smoke_prepare_live(match_node, ball)
 	player = match_node.controlled_player
@@ -10194,6 +10199,28 @@ func _smoke_count_named(root: Node, node_name: String) -> int:
 	return count
 
 
+func _smoke_count_spots(root: Node) -> int:
+	var count := 0
+	if root == null:
+		return 0
+	for child in root.get_children():
+		if child is SpotLight3D:
+			count += 1
+		count += _smoke_count_spots(child)
+	return count
+
+
+func _smoke_count_prefix(root: Node, prefix: String) -> int:
+	var count := 0
+	if root == null:
+		return 0
+	for child in root.get_children():
+		if str(child.name).begins_with(prefix):
+			count += 1
+		count += _smoke_count_prefix(child, prefix)
+	return count
+
+
 func _smoke_prepare_live(match_node: MatchController, _ball: Ball) -> void:
 	match_node.match_state = MatchController.MatchState.LIVE
 	match_node.rules.begin_lockout()
@@ -10312,6 +10339,90 @@ func _smoke_park_unused_outfield(match_node: MatchController, keep: Array) -> vo
 		p.ai_enabled = false
 		p.match_frozen = true
 		park_i += 1
+
+
+## GFX-R2: procedural PBR maps, indoor floods, ACES + glow + grading LUT.
+## Readability: ball stays orange, kits stay distinct, lines stay emissive.
+func _smoke_gfx_r2(
+	match_node: MatchController,
+	arena_court: Court,
+	ball: Ball,
+	home_out: Player
+) -> bool:
+	if arena_court == null or not arena_court.has_look_presentation():
+		push_error("Smoke GFX-R2: court wood PBR / HDR look presentation missing")
+		return false
+	var flood_n := _smoke_count_spots(arena_court)
+	if flood_n < 12:
+		push_error("Smoke GFX-R2: expected 12 hall floods (got %d)" % flood_n)
+		return false
+	if _smoke_count_prefix(arena_court, "FloodFixture") < 12:
+		push_error(
+			"Smoke GFX-R2: flood fixtures missing (got %d)"
+			% _smoke_count_prefix(arena_court, "FloodFixture")
+		)
+		return false
+	var env_node := arena_court.get_node_or_null("WorldEnvironment") as WorldEnvironment
+	var environment := env_node.environment if env_node else null
+	if environment == null or environment.tonemap_mode != Environment.TONE_MAPPER_ACES:
+		push_error("Smoke GFX-R2: ACES tonemap missing")
+		return false
+	if not environment.glow_enabled or not environment.adjustment_enabled:
+		push_error("Smoke GFX-R2: glow / adjustments missing")
+		return false
+	if environment.adjustment_color_correction == null:
+		push_error("Smoke GFX-R2: indoor grading LUT missing")
+		return false
+	if environment.adjustment_saturation < 0.85 or environment.adjustment_saturation > 1.0:
+		push_error("Smoke GFX-R2: saturation should stay readable, not crushed or arcade")
+		return false
+	var wood := arena_court.find_child("CourtWood", true, false) as MeshInstance3D
+	var wood_mat := wood.material_override as ORMMaterial3D if wood else null
+	if wood_mat == null or wood_mat.albedo_texture == null or not wood_mat.uv1_triplanar:
+		push_error("Smoke GFX-R2: court wood needs albedo map + world triplanar")
+		return false
+	var ball_mesh := ball.get_node_or_null("MeshInstance3D") as MeshInstance3D if ball else null
+	var ball_mat := ball_mesh.material_override as ORMMaterial3D if ball_mesh else null
+	if ball_mat == null or ball_mat.albedo_texture == null:
+		push_error("Smoke GFX-R2: ball PBR maps missing")
+		return false
+	if ball_mat.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED:
+		push_error("Smoke GFX-R2: ball should be shaded PBR, not unshaded")
+		return false
+	if not ball_mat.emission_enabled or ball_mat.emission.r < 0.3 or ball_mat.emission.r <= ball_mat.emission.b:
+		push_error("Smoke GFX-R2: ball must stay orange/emissive for readability")
+		return false
+	if home_out == null or not home_out.uses_skinned_visual() or home_out.skinned_visual() == null:
+		push_error("Smoke GFX-R2: Home skinned visual missing")
+		return false
+	if not home_out.skinned_visual().shirt_has_pbr():
+		push_error("Smoke GFX-R2: kit shirt missing fabric PBR maps")
+		return false
+	var lines := arena_court.get_node_or_null("Lines")
+	var line_ok := false
+	if lines:
+		for child in lines.get_children():
+			var mi := child as MeshInstance3D
+			if mi and mi.material_override is StandardMaterial3D:
+				var lm := mi.material_override as StandardMaterial3D
+				if lm.emission_enabled:
+					line_ok = true
+					break
+	if not line_ok:
+		push_error("Smoke GFX-R2: court lines must stay emissive for readability")
+		return false
+	if match_node.controlled_player == null:
+		push_error("Smoke GFX-R2: team control lost (no controlled player)")
+		return false
+	print(
+		"Smoke GFX-R2 look OK wood_pbr=true ball_pbr=true kit_pbr=true",
+		" floods=", _smoke_count_spots(arena_court),
+		" fixtures=", _smoke_count_prefix(arena_court, "FloodFixture"),
+		" aces=true glow=true lut=true sat=",
+		"%.2f" % environment.adjustment_saturation,
+		" renderer=", ArenaLook.rendering_method()
+	)
+	return true
 
 
 ## GFX-R1: drives a standalone skinned rig (no AI) so each skeletal layer is
